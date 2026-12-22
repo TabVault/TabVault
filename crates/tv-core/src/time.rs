@@ -83,6 +83,23 @@ pub fn bucket_start_ms(unix_ms: i64, bucket: Bucket) -> i64 {
     }
 }
 
+/// Local-midnight boundary for "Today" / "This week" reports.
+///
+/// Retention bucketing is UTC (it is a rolling horizon), but people expect
+/// "Today" to follow their wall clock. Convert to the local offset at `unix_ms`,
+/// floor to the local day, then convert back.
+pub fn local_day_start_ms(unix_ms: i64) -> i64 {
+    use chrono::TimeZone;
+    let offset_ms = chrono::Local
+        .timestamp_millis_opt(unix_ms)
+        .single()
+        .map(|dt| dt.offset().local_minus_utc() as i64 * 1000)
+        .unwrap_or(0);
+    let local = unix_ms.saturating_add(offset_ms);
+    let local_midnight = local - local.rem_euclid(86_400_000);
+    local_midnight.saturating_sub(offset_ms)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bucket {
     Minute,
@@ -129,5 +146,14 @@ mod tests {
         assert_eq!(bucket_start_ms(t, Bucket::Hour), 1_699_999_200_000);
         assert_eq!(bucket_start_ms(t, Bucket::Day), 1_699_920_000_000);
         assert_eq!(bucket_start_ms(60_000, Bucket::Hour), 0);
+    }
+
+    #[test]
+    fn local_day_start_is_never_after_the_instant_and_within_a_day() {
+        let t = 1_700_000_123_456;
+        let start = local_day_start_ms(t);
+        assert!(start <= t);
+        assert!(t - start < 25 * 3_600_000);
+        assert_eq!(local_day_start_ms(start), start);
     }
 }

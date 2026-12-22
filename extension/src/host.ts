@@ -75,17 +75,11 @@ class HostClient {
   }
 
   /** Send a message; queues it when the host is down. Returns true when the
-   * message reached the host (or was accepted into the port). */
+   * message was accepted by the port. */
   async send(message: ExtensionMessage): Promise<boolean> {
     const connected = await this.ensureConnected();
-    if (connected && this.port) {
-      try {
-        (this.port as unknown as { postMessage: (msg: ExtensionMessage) => void }).postMessage(message);
-        return true;
-      } catch (error) {
-        warn('host port dropped during send, queuing instead', error);
-        this.teardown();
-      }
+    if (connected && this.postToPort(message)) {
+      return true;
     }
     await this.enqueue(message);
     return false;
@@ -127,12 +121,20 @@ class HostClient {
         lastContactMs: nowMs(),
       });
       // Greet and drain anything queued while we were away.
-      this.postToPort({
+      const greeted = this.postToPort({
         type: 'hello',
         browser: detectBrowser(),
         profile: profileLabel(),
         extensionVersion: browser.runtime.getManifest().version,
       });
+      if (!greeted) {
+        await this.writeStatus({
+          status: 'disconnected',
+          lastError: 'could not greet the native host',
+          lastContactMs: null,
+        });
+        return false;
+      }
       await this.flushQueue();
       return true;
     } catch (error) {
@@ -154,19 +156,24 @@ class HostClient {
     await this.writeStatus({ status: 'disconnected', lastError: message });
   }
 
-  private postToPort(message: ExtensionMessage): void {
-    if (!this.port) return;
+  private postToPort(message: ExtensionMessage): boolean {
+    if (!this.port) return false;
     try {
       (this.port as unknown as { postMessage: (msg: ExtensionMessage) => void }).postMessage(message);
+      return true;
     } catch (error) {
       warn('postMessage failed', error);
       this.teardown();
+      return false;
     }
   }
 
   private async handleHostMessage(message: HostMessage): Promise<void> {
     await this.writeStatus({ lastContactMs: nowMs(), lastError: null });
-    if (message.type === 'host_error') {
+    if (message.type === 'helloAck' || message.type === 'pong') {
+      await this.writeStatus({ appVersion: message.appVersion });
+    }
+    if (message.type === 'hostError') {
       warn('host error', message.code, message.message);
       await this.writeStatus({ lastError: message.message });
     }
@@ -195,7 +202,29 @@ class HostClient {
     queue.push({ message, queuedMs: nowMs() });
     // Drop oldest beyond the cap; the alternative is unbounded storage growth.
     while (queue.length > MAX_QUEUE) queue.shift();
-    await browser.storage.local.set({ [QUEUE_KEY]: queue });
+    try {
+      await browser.storage.local.set({ [QUEUE_KEY]: queue });
+      return;
+    } catch (error) {
+      warn('queue write hit the storage quota; trimming oldest entries', error);
+    }
+    // storage.local is capped. A full snapshot is large, so if the quota is
+    // hit discard the oldest half and retry; as a last resort keep the newest
+    // message only so nothing new is lost.
+    while (queue.length > 1) {
+      queue.splice(0, Math.max(1, Math.floor(queue.length / 2)));
+      try {
+        await browser.storage.local.set({ [QUEUE_KEY]: queue });
+        return;
+      } catch {
+        // keep trimming
+      }
+    }
+    try {
+      await browser.storage.local.set({ [QUEUE_KEY]: queue.slice(-1) });
+    } catch (error) {
+      warn('could not persist the offline queue at all', error);
+    }
   }
 
   async flushQueue(): Promise<number> {
@@ -206,9 +235,7 @@ class HostClient {
     let sent = 0;
     const remaining: QueuedMessage[] = [];
     for (const item of queue) {
-      // Never re-send a hello out of order; hello always comes first.
-      if (this.port) {
-        this.postToPort(item.message);
+      if (this.postToPort(item.message)) {
         sent += 1;
       } else {
         remaining.push(item);

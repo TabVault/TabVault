@@ -26,8 +26,12 @@ mod protocol;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_NAME: &str = "TabVault";
-/// 64 MiB is the browser's hard limit for one message; keep ours well under.
-const MAX_MESSAGE: u32 = 64 * 1024 * 1024;
+/// Browsers accept up to 64 MiB from the host side when reading a native
+/// message; be conservative and keep the browser->host cap at 64 MiB.
+const MAX_BROWSER_MESSAGE: u32 = 64 * 1024 * 1024;
+/// Chrome's documented host->browser limit is 1 MiB. Exceeding it makes the
+/// browser drop the port, so the host enforces the same limit itself.
+const MAX_HOST_MESSAGE: u32 = 1024 * 1024;
 /// Jobs for a single poll; the extension drains.
 const RESTORE_POLL_LIMIT: u32 = 10;
 
@@ -103,8 +107,8 @@ fn vault_path() -> Result<PathBuf> {
 /// Used by the installer before it declares success.
 fn selftest() -> i32 {
     match vault_path().and_then(|p| {
-        // Smoke test must not create a vault the user never wanted; if it does
-        // not exist yet, create it temporarily and report.
+        // Smoke test must not leave a vault the user never asked for; if it
+        // does not exist yet, open it temporarily and remove it afterwards.
         let existed = p.is_file();
         let db = open_vault(&p)?;
         let integrity = db.integrity_check()?;
@@ -116,7 +120,13 @@ fn selftest() -> i32 {
             integrity.join(", ")
         );
         if !existed {
-            eprintln!("note: selftest created a fresh vault at {}", p.display());
+            drop(db);
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = p.as_os_str().to_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(std::path::PathBuf::from(name));
+            }
+            eprintln!("note: selftest created and removed a temporary vault at {}", p.display());
         }
         Ok::<(), Error>(())
     }) {
@@ -142,9 +152,9 @@ fn read_frame(stdin: &mut std::io::Stdin) -> Result<Option<Vec<u8>>> {
         None => return Ok(None),
     }
     let len = u32::from_le_bytes(len_buf);
-    if len > MAX_MESSAGE {
+    if len > MAX_BROWSER_MESSAGE {
         return Err(Error::Other(format!(
-            "native message claims to be {len} bytes (limit {MAX_MESSAGE}); refusing to read"
+            "native message claims to be {len} bytes (limit {MAX_BROWSER_MESSAGE}); refusing to read"
         )));
     }
     let mut buf = vec![0u8; len as usize];
@@ -158,9 +168,9 @@ fn write_frame(stdout: &mut std::io::Stdout, msg: &HostMessage) -> Result<()> {
     let body = serde_json::to_vec(msg)?;
     let len = u32::try_from(body.len())
         .map_err(|_| Error::Other("response frame exceeds the 4 GiB frame length field".into()))?;
-    if len > MAX_MESSAGE {
+    if len > MAX_HOST_MESSAGE {
         return Err(Error::Other(format!(
-            "response frame is {len} bytes (limit {MAX_MESSAGE})"
+            "response frame is {len} bytes (browser limit {MAX_HOST_MESSAGE}); poll fewer jobs"
         )));
     }
     stdout
@@ -175,7 +185,8 @@ fn write_frame(stdout: &mut std::io::Stdout, msg: &HostMessage) -> Result<()> {
     Ok(())
 }
 
-/// TEMP DEBUG: append one line to the startup trace file.
+/// Optional startup trace (enabled by `TABVAULT_HOST_DEBUG`): append one line
+/// to the log file so launch problems can be diagnosed from the browser.
 fn debug_trace(stage: &str) {
     if std::env::var_os("TABVAULT_HOST_DEBUG").is_none() {
         return;
@@ -207,6 +218,25 @@ fn open_or_report(stdout: &mut std::io::Stdout) -> Result<tv_core::db::Db> {
     })
 }
 
+/// Identity last announced by the extension's `hello`.
+///
+/// The host is spawned per browser profile, so this stays valid for the whole
+/// connection; remembering it means imports are attributed to the real browser
+/// and profile instead of generic placeholders.
+struct HostIdentity {
+    browser: String,
+    profile: String,
+}
+
+impl Default for HostIdentity {
+    fn default() -> Self {
+        Self {
+            browser: "browser".to_string(),
+            profile: "default".to_string(),
+        }
+    }
+}
+
 fn run_loop() -> Result<()> {
     let mut stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -214,6 +244,7 @@ fn run_loop() -> Result<()> {
     // Open lazily on the first message so that a bare `--version` invocation
     // (used by the installer) never touches the database.
     let mut db = open_or_report(&mut stdout)?;
+    let mut identity = HostIdentity::default();
     debug_trace("vault opened");
 
     loop {
@@ -228,7 +259,7 @@ fn run_loop() -> Result<()> {
             debug_trace(&format!("frame preview: {preview}"));
         }
         let reply = match serde_json::from_slice::<ExtensionMessage>(&frame) {
-            Ok(msg) => handle_message(msg, &mut db, &mut stdout),
+            Ok(msg) => handle_message(msg, &mut db, &mut stdout, &mut identity),
             Err(e) => Ok(Some(HostMessage::error(
                 "bad_message",
                 format!("unrecognised message from extension: {e}"),
@@ -252,6 +283,7 @@ fn handle_message(
     msg: ExtensionMessage,
     db: &mut tv_core::db::Db,
     stdout: &mut std::io::Stdout,
+    identity: &mut HostIdentity,
 ) -> Result<Option<HostMessage>> {
     match msg {
         ExtensionMessage::Hello {
@@ -260,6 +292,12 @@ fn handle_message(
             extension_version,
         } => {
             tracing::info!(%browser, %profile, %extension_version, "extension connected");
+            if !browser.trim().is_empty() {
+                identity.browser = browser.trim().to_string();
+            }
+            if !profile.trim().is_empty() {
+                identity.profile = profile.trim().to_string();
+            }
             let _ = stdout.flush();
             Ok(Some(HostMessage::HelloAck {
                 app_version: APP_VERSION.to_string(),
@@ -268,6 +306,8 @@ fn handle_message(
                     "poll_restore".into(),
                     "notify".into(),
                     "recovery_point".into(),
+                    "restore_lease".into(),
+                    "daily_visits".into(),
                 ],
             }))
         }
@@ -275,39 +315,49 @@ fn handle_message(
         ExtensionMessage::State { snapshot, reason } => {
             let parsed_reason = parse_reason(&reason);
             let report = write::ingest_full_state(db, &snapshot, parsed_reason)?;
-            let (snapshot_id, unchanged, recovery_point) = match &report.outcome {
-                tv_core::db::write::IngestOutcome::Paused => {
-                    return Ok(Some(HostMessage::Ack {
-                        snapshot_id: None,
-                        unchanged: true,
-                        recovery_point: false,
-                    }));
-                }
+            let recovery_point = report.recovery_point;
+            let (snapshot_id, unchanged) = match &report.outcome {
+                tv_core::db::write::IngestOutcome::Paused => (None, true),
                 tv_core::db::write::IngestOutcome::Unchanged { snapshot_id } => {
-                    (Some(*snapshot_id), true, false)
+                    (Some(*snapshot_id), true)
                 }
-                tv_core::db::write::IngestOutcome::Stored {
-                    snapshot_id,
-                    recovery_point,
-                    ..
-                } => (Some(*snapshot_id), false, *recovery_point),
+                tv_core::db::write::IngestOutcome::Stored { snapshot_id, .. } => {
+                    (Some(*snapshot_id), false)
+                }
             };
-            // Notify on a recovery point: many tabs vanished at once.
-            if recovery_point {
+            // Notify on a recovery point: many tabs vanished at once. Check
+            // the setting here too — the vault is authoritative and the
+            // extension's cached copy may be stale.
+            if recovery_point && db.settings().notify_on_mass_close {
                 let count = report.closed_tabs.len();
                 let windows = report.closed_windows;
-                let (title, body) = if windows > 0 {
-                    (
-                        format!("{windows} window(s) just closed"),
-                        format!("{count} tabs were in them. Open TabVault to restore?"),
-                    )
-                } else {
-                    (
-                        format!("{count} tabs just closed"),
-                        "TabVault flagged this as a recovery point. Open TabVault to restore?".into(),
-                    )
-                };
-                let _ = write_frame(stdout, &HostMessage::Notify { title, body, tag: format!("recovery-{snapshot_id:?}") });
+                // One burst can arrive as several captures (a tab-close
+                // debounce plus the window-close event). Suppress duplicate
+                // toasts for the same recovery within a short cooldown.
+                let now = tv_core::time::now_ms();
+                let last_notify: i64 = db.get_setting("last_recovery_notify_ms");
+                if (count > 0 || windows > 0) && now - last_notify >= 15_000 {
+                    let _ = db.set_setting("last_recovery_notify_ms", &now);
+                    let (title, body) = if windows > 0 {
+                        (
+                            format!("{windows} window(s) just closed"),
+                            format!("{count} tabs were in them. Open TabVault to restore?"),
+                        )
+                    } else {
+                        (
+                            format!("{count} tabs just closed"),
+                            "TabVault flagged this as a recovery point. Open TabVault to restore?".into(),
+                        )
+                    };
+                    let _ = write_frame(
+                        stdout,
+                        &HostMessage::Notify {
+                            title,
+                            body,
+                            tag: format!("recovery-{snapshot_id:?}"),
+                        },
+                    );
+                }
             }
             Ok(Some(HostMessage::Ack {
                 snapshot_id,
@@ -320,7 +370,7 @@ fn handle_message(
             // The extension asks; we drain only when it asks (never otherwise),
             // so the host never spams the browser.
             let jobs = write::drain_restore_requests(db, limit.min(RESTORE_POLL_LIMIT))?;
-            let jobs = jobs
+            let jobs: Vec<RestoreJob> = jobs
                 .into_iter()
                 .map(|(id, action, payload)| RestoreJob {
                     id,
@@ -330,9 +380,40 @@ fn handle_message(
                 })
                 .collect();
             // Push the authoritative live settings with every poll reply.
+            // The host->browser frame limit is 1 MiB, so large batches are
+            // split across several Restore frames (the extension runs each
+            // frame's jobs in order). Every chunk repeats settings so a
+            // worker restart between frames still gets the latest copy.
             let settings = live_settings(db);
+            let target = MAX_HOST_MESSAGE as usize - 4096;
+            let mut chunks: Vec<Vec<RestoreJob>> = Vec::new();
+            let mut current: Vec<RestoreJob> = Vec::new();
+            let mut current_size = 256usize;
+            for job in jobs {
+                let job_size = serde_json::to_vec(&job)
+                    .map(|v| v.len())
+                    .unwrap_or(1024)
+                    + 1;
+                if !current.is_empty() && current_size + job_size > target {
+                    chunks.push(std::mem::take(&mut current));
+                    current_size = 256;
+                }
+                current.push(job);
+                current_size += job_size;
+            }
+            chunks.push(current);
+            let last = chunks.pop().unwrap_or_default();
+            for chunk in chunks {
+                write_frame(
+                    stdout,
+                    &HostMessage::Restore {
+                        jobs: chunk,
+                        settings: Some(settings.clone()),
+                    },
+                )?;
+            }
             Ok(Some(HostMessage::Restore {
-                jobs,
+                jobs: last,
                 settings: Some(settings),
             }))
         }
@@ -350,7 +431,12 @@ fn handle_message(
         }
 
         ExtensionMessage::ImportSessions { entries } => {
-            let report = write::import_session_entries(db, "browser", "default", &entries)?;
+            let report = write::import_session_entries(
+                db,
+                &identity.browser,
+                &identity.profile,
+                &entries,
+            )?;
             tracing::info!(found = report.items_found, imported = report.items_imported, "imported session entries");
             Ok(Some(HostMessage::AckSettings {
                 settings: live_settings(db),
@@ -358,7 +444,12 @@ fn handle_message(
         }
 
         ExtensionMessage::ImportHistory { entries } => {
-            let report = write::import_history_entries(db, "browser", "default", &entries)?;
+            let report = write::import_history_entries(
+                db,
+                &identity.browser,
+                &identity.profile,
+                &entries,
+            )?;
             tracing::info!(found = report.items_found, imported = report.items_imported, "seeded history stats");
             Ok(Some(HostMessage::AckSettings {
                 settings: live_settings(db),

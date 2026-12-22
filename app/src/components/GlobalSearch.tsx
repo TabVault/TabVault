@@ -47,7 +47,7 @@ export default function GlobalSearch({ open, onClose, notify }: { open: boolean;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setIndex((i) => Math.min(hits.length - 1, i + 1));
+      setIndex((i) => Math.min(Math.max(0, hits.length - 1), i + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setIndex((i) => Math.max(0, i - 1));

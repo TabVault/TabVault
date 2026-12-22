@@ -44,17 +44,19 @@ function rangeToFrom(range: Range): number | undefined {
 }
 
 function batchLabel(batch: ImportBatchRow): { title: string; subtitle: string } {
-  const path = batch.sourcePath?.split(/[\\/]/).pop() ?? 'unknown file';
+  const file = batch.sourcePath?.split(/[\\/]/).pop();
+  const label = sourceLabel(batch.source);
   const when = batch.startedMs ? fmtDateTime(batch.startedMs) : '';
-  const counts = `${batch.importedTabs} tab${batch.importedTabs === 1 ? '' : 's'}`;
+  const imported = `${batch.importedTabs} tab${batch.importedTabs === 1 ? '' : 's'} imported`;
+  const found = `${batch.itemsFound} found`;
   return {
-    title: path,
-    subtitle: `${sourceLabel(batch.source)} · imported ${when} · ${counts} found in file`,
+    title: file ?? label,
+    subtitle: `${file ? `${label} · ` : ''}${when} · ${imported} · ${found}`,
   };
 }
 
 type ListItem =
-  | { type: 'banner'; key: string; title: string; subtitle: string; batchId: number | null }
+  | { type: 'banner'; key: string; title: string; subtitle: string; batchId: number | null; batch: ImportBatchRow | null }
   | { type: 'row'; key: string; row: ClosedTabRow };
 
 export default function RecentlyClosed({ notify }: { notify: (msg: string) => void }) {
@@ -71,6 +73,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
   const [grouped, setGrouped] = useState(false);
   const [batches, setBatches] = useState<ImportBatchRow[]>([]);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const [limit, setLimit] = useState(1000);
   const parentRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -83,7 +86,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
           browser,
           source: source || undefined,
           dateFrom: rangeToFrom(range),
-          limit: 1000,
+          limit,
           offset: 0,
         }),
         api.importBatches().catch(() => [] as ImportBatchRow[]),
@@ -99,12 +102,41 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
     } finally {
       setLoading(false);
     }
-  }, [query, pinnedOnly, browser, source, range]);
+  }, [query, pinnedOnly, browser, source, range, limit]);
 
   useEffect(() => {
     const t = setTimeout(() => void load(), 180);
     return () => clearTimeout(t);
   }, [load]);
+
+  const [undoing, setUndoing] = useState<number | null>(null);
+  const undoBatch = (batch: ImportBatchRow) => {
+    if (undoing !== null) return;
+    setUndoing(batch.id);
+    void (async () => {
+      try {
+        const counts = await api.importBatchCounts(batch.id);
+        const { title } = batchLabel(batch);
+        const tabWord = counts.tabs === 1 ? 'tab' : 'tabs';
+        const windowWord = counts.windows === 1 ? 'window' : 'windows';
+        const message =
+          `Undo the import of ${title}?\n\n` +
+          `This permanently removes ${counts.tabs} closed ${tabWord} and ${counts.windows} closed ${windowWord} ` +
+          `from this import. Live captures and other imports are untouched. Re-importing the file later will work again.`;
+        if (!window.confirm(message)) return;
+        const removed = await api.undoImportBatch(batch.id);
+        notify(
+          `Undid import of ${title}: removed ${removed.tabs} tab${removed.tabs === 1 ? '' : 's'} ` +
+            `and ${removed.windows} window${removed.windows === 1 ? '' : 's'}.`,
+        );
+        await load();
+      } catch (e) {
+        notify(`Undo failed: ${String(e)}`);
+      } finally {
+        setUndoing(null);
+      }
+    })();
+  };
 
   const items = useMemo<ListItem[]>(() => {
     if (!grouped) {
@@ -131,6 +163,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
         title: 'Live capture',
         subtitle: `${liveRows.length} tab${liveRows.length === 1 ? '' : 's'} recorded while you browsed`,
         batchId: null,
+        batch: null,
       });
       for (const row of liveRows) out.push({ type: 'row', key: `r-${row.id}`, row });
     }
@@ -151,6 +184,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
         title,
         subtitle,
         batchId: id,
+        batch: batch ?? null,
       });
       for (const row of rowsInBatch) out.push({ type: 'row', key: `r-${row.id}`, row });
     }
@@ -234,11 +268,17 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
           break;
         }
       }
-    } else if ((e.key === 'Enter' || e.key === ' ') && focusedIndex !== null) {
+    } else if (e.key === ' ' && focusedIndex !== null) {
       const item = items[focusedIndex];
       if (item?.type === 'row') {
         e.preventDefault();
         toggle(item.row.id);
+      }
+    } else if (e.key === 'Enter' && focusedIndex !== null) {
+      const item = items[focusedIndex];
+      if (item?.type === 'row') {
+        e.preventDefault();
+        restoreOne(item.row, false);
       }
     } else if (e.key === 'Escape') {
       setSelected(new Set());
@@ -252,9 +292,22 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
       <div className="screen-header" style={{ justifyContent: 'space-between' }}>
         <div>
           <h1>Recently Closed</h1>
-          <div className="screen-sub">{total.toLocaleString()} closed tab{total === 1 ? '' : 's'} recorded{loading ? ' · loading…' : ''}</div>
+          <div className="screen-sub">
+            {total.toLocaleString()} closed tab{total === 1 ? '' : 's'} recorded
+            {rows.length < total ? ` · showing ${rows.length.toLocaleString()}` : ''}
+            {loading ? ' · loading…' : ''}
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {rows.length < total && limit < 10_000 && (
+            <button
+              className="btn small"
+              title="Load the next 1,000 matching rows"
+              onClick={() => setLimit((n) => Math.min(10_000, n + 1000))}
+            >
+              Load 1,000 more
+            </button>
+          )}
           <label className="chip" title="Skip URLs that are already open">
             <input type="checkbox" checked={skipOpen} onChange={(e) => setSkipOpen(e.target.checked)} style={{ marginRight: 6 }} />
             skip already-open
@@ -307,6 +360,8 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
           <option value="chrome">Chrome</option>
           <option value="edge">Edge</option>
           <option value="firefox">Firefox</option>
+          <option value="brave">Brave</option>
+          <option value="opera">Opera</option>
         </select>
         <select value={source} onChange={(e) => setSource(e.target.value as SourceFilter)} aria-label="Source">
           {SOURCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -348,7 +403,20 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
                   >
                     <span className="badge source">{item.batchId === null ? 'live' : `import #${item.batchId}`}</span>
                     <span style={{ fontWeight: 650 }}>{item.title}</span>
-                    <span className="muted">{item.subtitle}</span>
+                    <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.subtitle}
+                    </span>
+                    {item.batch && item.batch.status !== 'undone' && (
+                      <button
+                        className="btn small"
+                        style={{ marginLeft: 'auto', flex: '0 0 auto' }}
+                        disabled={undoing !== null}
+                        title="Remove just the closed-tab and closed-window rows from this import"
+                        onClick={() => undoBatch(item.batch!)}
+                      >
+                        {undoing === item.batch.id ? 'Undoing…' : 'Undo import'}
+                      </button>
+                    )}
                   </div>
                 );
               }

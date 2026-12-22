@@ -19,8 +19,9 @@
 
 [CmdletBinding()]
 param(
-    # Directory containing tabvault-host.exe. Defaults to this script's location,
-    # which is where the installer places it.
+    # Directory containing tabvault-host.exe. When omitted, checks this
+    # script's location first, then the workspace target\release and
+    # target\debug folders for portable/source checkouts.
     [string]$AppDir,
     # Register for all users (HKLM) instead of HKCU. Requires elevation.
     [switch]$AllUsers,
@@ -37,7 +38,16 @@ $ErrorActionPreference = 'Stop'
 $HostName = 'com.tabvault.host'
 
 if (-not $AppDir) {
-    $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    # Installed layout: next to this script. Source checkout layout: the
+    # workspace's target\release (or target\debug) folder.
+    $candidates = @(
+        $scriptDir,
+        (Join-Path $scriptDir '..\..\target\release'),
+        (Join-Path $scriptDir '..\..\target\debug')
+    )
+    $found = $candidates | Where-Object { Test-Path (Join-Path $_ 'tabvault-host.exe') } | Select-Object -First 1
+    $AppDir = if ($found) { $found } else { $scriptDir }
 }
 $AppDir = (Resolve-Path $AppDir).Path
 $HostExe = Join-Path $AppDir 'tabvault-host.exe'

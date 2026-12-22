@@ -3,9 +3,9 @@
 //! `tv-core`; this module only wires it to the UI.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tv_core::db::{open_vault, query, write, Db};
 use tv_core::model::{BrowserSnapshot, Settings, TabRecord};
 
@@ -166,6 +166,37 @@ fn import_batches(state: tauri::State<'_, AppState>) -> Result<Vec<query::Import
 }
 
 #[tauri::command]
+fn import_batch_counts(
+    state: tauri::State<'_, AppState>,
+    batch_id: i64,
+) -> Result<write::ImportBatchCounts, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    write::import_batch_counts(&db, batch_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn undo_import_batch(
+    state: tauri::State<'_, AppState>,
+    batch_id: i64,
+) -> Result<write::ImportBatchCounts, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    write::undo_import_batch(&db, batch_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn activity_by_day(
+    state: tauri::State<'_, AppState>,
+    days: Option<u32>,
+) -> Result<Vec<query::DayActivity>, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    query::daily_activity(db.conn(), days.unwrap_or(30), tv_core::time::now_ms())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn closed_windows(
     state: tauri::State<'_, AppState>,
     browser: Option<String>,
@@ -297,6 +328,271 @@ fn restore_snapshot(
     }
     let payload = restore_payload_for_tabs(&tabs, mode);
     enqueue_restore(&db, "open_window", payload)
+}
+
+/// Restores only one captured window from a snapshot (into a new window).
+#[tauri::command]
+fn restore_snapshot_window(
+    state: tauri::State<'_, AppState>,
+    snapshot_id: i64,
+    window_id: String,
+    mode: RestoreMode,
+) -> Result<i64, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let snap = query::snapshot_detail(db.conn(), snapshot_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "snapshot not found".to_string())?;
+    let window = snap
+        .windows
+        .iter()
+        .find(|w| w.window_id == window_id)
+        .ok_or_else(|| "that window is not in the snapshot".to_string())?;
+    if window.tabs.is_empty() {
+        return Err("that window captured no tabs".to_string());
+    }
+    let payload = restore_payload_for_tabs(
+        &window.tabs,
+        RestoreMode {
+            new_window: true,
+            skip_open: mode.skip_open,
+        },
+    );
+    enqueue_restore(&db, "open_window", payload)
+}
+
+/// Restores one tab from a snapshot (used by the snapshot comparison view).
+#[tauri::command]
+fn restore_snapshot_tab(
+    state: tauri::State<'_, AppState>,
+    snapshot_id: i64,
+    window_id: String,
+    tab_index: i64,
+    mode: RestoreMode,
+) -> Result<i64, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let snap = query::snapshot_detail(db.conn(), snapshot_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "snapshot not found".to_string())?;
+    let tab = snap
+        .windows
+        .iter()
+        .find(|w| w.window_id == window_id)
+        .and_then(|w| w.tabs.iter().find(|t| t.tab_index == tab_index))
+        .ok_or_else(|| "that tab is not in the snapshot".to_string())?;
+    let payload = restore_payload_for_tabs(std::slice::from_ref(tab), mode);
+    enqueue_restore(&db, "open_window", payload)
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot comparison
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonSide {
+    pub id: i64,
+    pub taken_ms: i64,
+    pub browser: String,
+    pub profile: String,
+    pub tab_count: i64,
+    pub window_count: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonTab {
+    pub snapshot_id: i64,
+    pub window_id: String,
+    pub tab_index: i64,
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<String>,
+    pub pinned: bool,
+    pub group_name: Option<String>,
+    pub group_color: Option<String>,
+}
+
+impl ComparisonTab {
+    fn from_tab(snapshot_id: i64, tab: &TabRecord) -> Self {
+        Self {
+            snapshot_id,
+            window_id: tab.window_id.clone(),
+            tab_index: tab.tab_index,
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            favicon: tab.favicon.clone(),
+            pinned: tab.pinned,
+            group_name: tab.group_name.clone(),
+            group_color: tab.group_color.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonField {
+    pub field: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonChange {
+    pub window_id: String,
+    pub fields: Vec<String>,
+    pub values: Vec<ComparisonField>,
+    pub before: ComparisonTab,
+    pub after: ComparisonTab,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonWindow {
+    pub window_id: String,
+    pub window_added: bool,
+    pub window_removed: bool,
+    pub added: Vec<ComparisonTab>,
+    pub removed: Vec<ComparisonTab>,
+    pub changed: Vec<ComparisonChange>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotComparison {
+    pub before: ComparisonSide,
+    pub after: ComparisonSide,
+    pub windows: Vec<ComparisonWindow>,
+}
+
+fn comparison_side(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+) -> Result<ComparisonSide, String> {
+    conn.query_row(
+        "SELECT taken_ms, browser, profile, tab_count, window_count, reason
+         FROM snapshots WHERE id = ?1",
+        [snapshot_id],
+        |r| {
+            Ok(ComparisonSide {
+                id: snapshot_id,
+                taken_ms: r.get(0)?,
+                browser: r.get(1)?,
+                profile: r.get(2)?,
+                tab_count: r.get(3)?,
+                window_count: r.get(4)?,
+                reason: r.get(5)?,
+            })
+        },
+    )
+    .map_err(|_| format!("snapshot {snapshot_id} not found"))
+}
+
+fn group_value(name: &Option<String>, color: &Option<String>) -> String {
+    match name {
+        Some(name) => match color {
+            Some(color) => format!("{name} ({color})"),
+            None => name.clone(),
+        },
+        None => "Ungrouped".into(),
+    }
+}
+
+fn window_entry<'a>(
+    map: &'a mut std::collections::BTreeMap<String, ComparisonWindow>,
+    id: &str,
+) -> &'a mut ComparisonWindow {
+    map.entry(id.to_string())
+        .or_insert_with(|| ComparisonWindow {
+            window_id: id.to_string(),
+            ..Default::default()
+        })
+}
+
+/// Compares two snapshots using the same diff engine as live ingest, grouped
+/// by window for the comparison view.
+#[tauri::command]
+fn compare_snapshots(
+    state: tauri::State<'_, AppState>,
+    before_id: i64,
+    after_id: i64,
+) -> Result<SnapshotComparison, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let before = comparison_side(db.conn(), before_id)?;
+    let after = comparison_side(db.conn(), after_id)?;
+    let before_detail = query::snapshot_detail(db.conn(), before_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "the before snapshot was not found".to_string())?;
+    let after_detail = query::snapshot_detail(db.conn(), after_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "the after snapshot was not found".to_string())?;
+
+    let diff = tv_core::snapshot::diff(&before_detail, &after_detail);
+    let mut by_window: std::collections::BTreeMap<String, ComparisonWindow> =
+        std::collections::BTreeMap::new();
+
+    for id in &diff.windows_added {
+        window_entry(&mut by_window, id).window_added = true;
+    }
+    for id in &diff.windows_removed {
+        window_entry(&mut by_window, id).window_removed = true;
+    }
+    for tab in &diff.added {
+        window_entry(&mut by_window, &tab.window_id)
+            .added
+            .push(ComparisonTab::from_tab(after_id, tab));
+    }
+    for tab in &diff.removed {
+        window_entry(&mut by_window, &tab.window_id)
+            .removed
+            .push(ComparisonTab::from_tab(before_id, tab));
+    }
+    for change in &diff.changed {
+        let mut values = Vec::with_capacity(change.fields.len());
+        for field in &change.fields {
+            let (before_value, after_value) = match *field {
+                "url" => (change.before.url.clone(), change.after.url.clone()),
+                "title" => (change.before.title.clone(), change.after.title.clone()),
+                "pinned" => (
+                    (if change.before.pinned { "pinned" } else { "not pinned" }).to_string(),
+                    (if change.after.pinned { "pinned" } else { "not pinned" }).to_string(),
+                ),
+                "group" => (
+                    group_value(&change.before.group_name, &change.before.group_color),
+                    group_value(&change.after.group_name, &change.after.group_color),
+                ),
+                "index" => (
+                    format!("position {}", change.before.tab_index),
+                    format!("position {}", change.after.tab_index),
+                ),
+                other => (other.to_string(), other.to_string()),
+            };
+            values.push(ComparisonField {
+                field: (*field).to_string(),
+                before: before_value,
+                after: after_value,
+            });
+        }
+        window_entry(&mut by_window, &change.after.window_id)
+            .changed
+            .push(ComparisonChange {
+                window_id: change.after.window_id.clone(),
+                fields: change.fields.iter().map(|f| (*f).to_string()).collect(),
+                values,
+                before: ComparisonTab::from_tab(before_id, &change.before),
+                after: ComparisonTab::from_tab(after_id, &change.after),
+            });
+    }
+
+    Ok(SnapshotComparison {
+        before,
+        after,
+        windows: by_window.into_values().collect(),
+    })
 }
 
 #[tauri::command]
@@ -494,7 +790,10 @@ fn set_autostart_impl(enable: bool) {
         Ok(p) => p,
         Err(_) => return,
     };
-    let value: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(Some(0)).collect();
+    let value: Vec<u16> = format!("\"{}\" --minimized", exe.display())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
 
     unsafe {
         let mut key: HKEY = std::ptr::null_mut();
@@ -540,23 +839,48 @@ fn set_autostart_impl(enable: bool) {
 #[cfg(not(windows))]
 fn set_autostart_impl(_enable: bool) {}
 
+/// Keeps the tray menu's pause item in sync when the setting is changed from
+/// the UI (the tray handler updates it itself for tray clicks).
+pub(crate) fn sync_tray_pause_menu(app: &tauri::AppHandle, paused: bool) {
+    if let Some(menu) = app.menu() {
+        if let Some(item) = menu.get("pause") {
+            if let Some(item) = item.as_menuitem() {
+                let _ = item.set_text(if paused {
+                    "Resume Recording"
+                } else {
+                    "Pause Recording"
+                });
+            }
+        }
+    }
+}
+
 #[tauri::command]
-fn settings_set(state: tauri::State<'_, AppState>, settings: Settings) -> Result<(), String> {
+fn settings_set(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+    settings: Settings,
+) -> Result<(), String> {
     let guard = db(&state)?;
     let db = vault(&guard)?;
     db.set_settings(&settings).map_err(|e| e.to_string())?;
-    // Best-effort: keep the Windows Run key in sync with the toggle.
+    // Best-effort: keep the Windows Run key and tray label in sync with the toggles.
     set_autostart_impl(settings.start_with_windows);
+    sync_tray_pause_menu(&app, settings.recording_paused);
     Ok(())
 }
 
 #[tauri::command]
-fn pause_toggle(state: tauri::State<'_, AppState>) -> Result<bool, String> {
+fn pause_toggle(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
     let guard = db(&state)?;
     let db = vault(&guard)?;
     let mut settings = db.settings();
     settings.recording_paused = !settings.recording_paused;
     db.set_settings(&settings).map_err(|e| e.to_string())?;
+    sync_tray_pause_menu(&app, settings.recording_paused);
     Ok(settings.recording_paused)
 }
 
@@ -602,6 +926,38 @@ fn retention_preview(state: tauri::State<'_, AppState>) -> Result<(usize, usize,
     write::preview_retention(&db, tv_core::time::now_ms()).map_err(|e| e.to_string())
 }
 
+/// Keeps only the newest `keep` `tabvault-*` backups in `dir`.
+fn prune_backups(dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            // Ignore SQLite sidecars and the pre-migration insurance copies
+            // when rotating daily backups.
+            name.starts_with("tabvault-")
+                && !name.contains("pre-migration")
+                && !name.ends_with("-wal")
+                && !name.ends_with("-shm")
+        })
+        .collect();
+    files.sort_by_key(|e| {
+        e.metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
+    while files.len() > keep.max(1) {
+        if let Some(oldest) = files.first() {
+            let _ = std::fs::remove_file(oldest.path());
+            files.remove(0);
+        } else {
+            break;
+        }
+    }
+}
+
 #[tauri::command]
 fn backup_now(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let guard = db(&state)?;
@@ -612,9 +968,10 @@ fn backup_now(state: tauri::State<'_, AppState>) -> Result<String, String> {
         .ok_or_else(|| "vault path has no parent".to_string())?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let dest = dir.join(format!("tabvault-{stamp}.db"));
-    write::backup_database(&db, &dest)
-        .map(|p| p.display().to_string())
-        .map_err(|e| e.to_string())
+    let path = write::backup_database(&db, &dest).map_err(|e| e.to_string())?;
+    let _ = db.set_setting("last_backup_ms", &tv_core::time::now_ms());
+    prune_backups(&dir, db.settings().backup_keep as usize);
+    Ok(path.display().to_string())
 }
 
 /// Opens a URL in the user's default browser via ShellExecuteW (no child
@@ -823,7 +1180,13 @@ fn import_seed(state: tauri::State<'_, AppState>) -> Result<ImportSeedOutcome, S
     let batch_id = write::begin_import_batch(db, "seed_json", Some(&path), Some("seed"), Some("seed"))
         .map_err(|e| e.to_string())?;
     let mut found = 0usize;
-    let mut imported = 0usize;
+    let fallback_ms = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_else(tv_core::time::now_ms);
+    let mut pairs: Vec<(TabRecord, Option<i64>)> = Vec::new();
     for entry in tabs {
         found += 1;
         let url = entry.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -837,11 +1200,14 @@ fn import_seed(state: tauri::State<'_, AppState>) -> Result<ImportSeedOutcome, S
         });
         tab.source = tv_core::model::Source::Import;
         tab.confidence = tv_core::model::Confidence::Medium;
-        let closed_ms = tab.closed_ms.or(Some(tv_core::time::now_ms()));
-        let stats = write::import_recovered_tabs(db, batch_id, "seed_json", "seed", "seed", &[(tab, closed_ms)], false)
-            .map_err(|e| e.to_string())?;
-        imported += stats.items_imported;
+        let closed_ms = Some(tab.closed_ms.unwrap_or(fallback_ms));
+        pairs.push((tab, closed_ms));
     }
+    // Import the whole seed in one transaction: duplicate tabs in the file
+    // are preserved, while re-importing the same seed dedupes.
+    let stats = write::import_recovered_tabs(db, batch_id, "seed_json", "seed", "seed", &pairs, false)
+        .map_err(|e| e.to_string())?;
+    let imported = stats.items_imported;
     write::finish_import_batch(db, batch_id, None).map_err(|e| e.to_string())?;
     Ok(ImportSeedOutcome {
         items_found: found,
@@ -909,6 +1275,324 @@ fn set_encryption(state: tauri::State<'_, AppState>, enable: bool) -> Result<boo
     }
 }
 
+// ---------------------------------------------------------------------------
+// Local backups: list, inspect and restore
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_ms: Option<i64>,
+    pub readable: bool,
+    pub encrypted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BackupProbe {
+    plaintext: bool,
+    encrypted: bool,
+}
+
+impl BackupProbe {
+    fn readable(self) -> bool {
+        self.plaintext || self.encrypted
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupOutcome {
+    pub restored: String,
+    pub safety_backup: String,
+    pub encrypted: bool,
+}
+
+fn backups_dir_for(vault: &Path) -> PathBuf {
+    vault
+        .parent()
+        .map(|p| p.join("backups"))
+        .unwrap_or_else(|| PathBuf::from("backups"))
+}
+
+fn file_modified_ms(path: &Path) -> Option<i64> {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+}
+
+fn key_file_for(vault: &Path) -> PathBuf {
+    vault
+        .parent()
+        .map(|p| p.join("key.dpapi"))
+        .unwrap_or_else(|| PathBuf::from("key.dpapi"))
+}
+
+fn vault_sidecar(vault: &Path, suffix: &str) -> PathBuf {
+    let mut name = vault.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn remove_vault_sidecars(vault: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(vault_sidecar(vault, suffix));
+    }
+}
+
+/// Reads the current vault key (DPAPI-wrapped) as SQLCipher's `x<hex>` key.
+fn current_vault_key_hex(vault: &Path) -> Option<String> {
+    let blob = std::fs::read(key_file_for(vault)).ok()?;
+    let raw = tv_core::crypto::dpapi_unprotect(&blob).ok()?;
+    if raw.len() != 32 {
+        return None;
+    }
+    Some(format!(
+        "x{}",
+        raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}
+
+fn can_open_vault_copy(path: &Path, key: Option<&str>) -> bool {
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return false;
+    };
+    if let Some(key) = key {
+        if conn.pragma_update(None, "key", key).is_err() {
+            return false;
+        }
+    }
+    conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+        .map(|s| s.eq_ignore_ascii_case("ok"))
+        .unwrap_or(false)
+}
+
+fn probe_backup(path: &Path, key_hex: Option<&str>) -> BackupProbe {
+    let mut probe = BackupProbe::default();
+    if can_open_vault_copy(path, None) {
+        probe.plaintext = true;
+    } else if let Some(key) = key_hex {
+        if can_open_vault_copy(path, Some(key)) {
+            probe.encrypted = true;
+        }
+    }
+    probe
+}
+
+#[tauri::command]
+fn list_backups() -> Result<Vec<BackupInfo>, String> {
+    let vault = vault_path()?;
+    let dir = backups_dir_for(&vault);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let key = current_vault_key_hex(&vault);
+    let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("db") {
+            continue;
+        }
+        let probe = probe_backup(&path, key.as_deref());
+        out.push(BackupInfo {
+            path: path.display().to_string(),
+            name: path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            size_bytes: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+            modified_ms: file_modified_ms(&path),
+            readable: probe.readable(),
+            encrypted: probe.encrypted,
+        });
+    }
+    // Newest first.
+    out.sort_by(|a, b| b.modified_ms.unwrap_or(0).cmp(&a.modified_ms.unwrap_or(0)));
+    Ok(out)
+}
+
+#[tauri::command]
+fn restore_backup(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<RestoreBackupOutcome, String> {
+    let vault = vault_path()?;
+    let dir = backups_dir_for(&vault);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let requested = PathBuf::from(&path);
+    let requested = requested.canonicalize().map_err(|e| format!("backup not found: {e}"))?;
+    let dir_canonical = dir
+        .canonicalize()
+        .map_err(|e| format!("could not resolve backups folder: {e}"))?;
+    if !requested.is_file() || !requested.starts_with(&dir_canonical) {
+        return Err("that file is not inside TabVault's backups folder".to_string());
+    }
+
+    let key_hex = current_vault_key_hex(&vault);
+    let probe = probe_backup(&requested, key_hex.as_deref());
+    if !probe.readable() {
+        return Err(format!(
+            "'{}' could not be opened (corrupt, or encrypted with a key that is no longer available)",
+            requested.display()
+        ));
+    }
+
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let staging = vault
+        .parent()
+        .map(|p| p.join(format!(".vault-restore-{}.db", tv_core::time::now_ms())))
+        .ok_or_else(|| "vault path has no parent directory".to_string())?;
+    let _ = std::fs::remove_file(&staging);
+    std::fs::copy(&requested, &staging)
+        .map_err(|e| format!("could not stage the backup: {e}"))?;
+
+    let outcome = (|| -> Result<RestoreBackupOutcome, String> {
+        let mut guard = state.db.lock().map_err(|_| "database lock poisoned".to_string())?;
+        let safety_name = format!("tabvault-pre-restore-{stamp}.db");
+        let safety_path = dir.join(&safety_name);
+        let safety_key = safety_path.with_extension("key.dpapi");
+        let key_path = key_file_for(&vault);
+
+        // 1. Keep the current vault safe before touching anything.
+        {
+            let old_db = guard.as_ref().ok_or("the vault is unavailable")?;
+            write::backup_database(old_db, &safety_path)
+                .map_err(|e| format!("could not create a safety copy; nothing was changed: {e}"))?;
+        }
+        if key_path.is_file() {
+            std::fs::copy(&key_path, &safety_key)
+                .map_err(|e| format!("could not copy key.dpapi into the safety copy: {e}"))?;
+        } else {
+            let _ = std::fs::remove_file(&safety_key);
+        }
+
+        // 2. Close our connection, remove the old vault and put the backup in place.
+        let old_db = guard.take().ok_or("the vault is unavailable")?;
+        drop(old_db);
+        remove_vault_sidecars(&vault);
+        if let Err(e) = std::fs::remove_file(&vault) {
+            // The browser host still holds the vault: reopen the untouched vault.
+            let reopened = open_vault(&vault).map_err(|e2| e2.to_string());
+            if let Ok(db) = reopened {
+                *guard = Some(db);
+            }
+            return Err(format!(
+                "could not replace the vault because it is open elsewhere (close all browsers and retry). Nothing was changed. {e}"
+            ));
+        }
+        let mut placed = std::fs::rename(&staging, &vault).is_ok();
+        if !placed {
+            placed = std::fs::copy(&staging, &vault).is_ok();
+            if placed {
+                let _ = std::fs::remove_file(&staging);
+            }
+        }
+        if !placed {
+            // Put the previous vault back from the safety copy.
+            let rollback_ok = std::fs::copy(&safety_path, &vault).is_ok();
+            if rollback_ok {
+                if let Ok(db) = open_vault(&vault) {
+                    *guard = Some(db);
+                }
+            }
+            return Err(format!(
+                "could not put the backup in place{}. Previous vault {}.",
+                if rollback_ok { "; it was put back" } else { ", and putting the previous vault back also failed" },
+                if rollback_ok { "is intact".to_string() } else { format!("is safe at {}", safety_path.display()) }
+            ));
+        }
+        remove_vault_sidecars(&vault);
+
+        // 3. Handle key.dpapi together with the database format.
+        if probe.encrypted {
+            if !key_path.is_file() {
+                // The probe decrypted it, so the key must have disappeared in between.
+                let _ = std::fs::remove_file(&vault);
+                let _ = std::fs::copy(&safety_path, &vault);
+                if safety_key.is_file() {
+                    let _ = std::fs::copy(&safety_key, &key_path);
+                }
+                if let Ok(db) = open_vault(&vault) {
+                    *guard = Some(db);
+                }
+                return Err("the vault key disappeared during restore; the previous vault was put back".into());
+            }
+        } else if key_path.is_file() {
+            // Restoring a plaintext backup: key.dpapi must not make open_vault
+            // treat the plaintext file as encrypted.
+            if let Err(e) = std::fs::remove_file(&key_path) {
+                let _ = std::fs::remove_file(&vault);
+                let _ = std::fs::copy(&safety_path, &vault);
+                if safety_key.is_file() {
+                    let _ = std::fs::copy(&safety_key, &key_path);
+                }
+                if let Ok(db) = open_vault(&vault) {
+                    *guard = Some(db);
+                }
+                return Err(format!(
+                    "could not remove the old key.dpapi ({e}); the previous vault was put back"
+                ));
+            }
+        }
+
+        // 4. Reopen and verify. On failure, put the safety copy back.
+        match open_vault(&vault) {
+            Ok(new_db) => {
+                let mut settings = new_db.settings();
+                settings.encryption_enabled = probe.encrypted;
+                let _ = new_db.set_settings(&settings);
+                let _ = new_db.checkpoint();
+                *guard = Some(new_db);
+                Ok(RestoreBackupOutcome {
+                    restored: requested.display().to_string(),
+                    safety_backup: safety_path.display().to_string(),
+                    encrypted: probe.encrypted,
+                })
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&vault);
+                remove_vault_sidecars(&vault);
+                let rolled_back = std::fs::copy(&safety_path, &vault).is_ok();
+                if safety_key.is_file() {
+                    let _ = std::fs::copy(&safety_key, &key_path);
+                } else if !probe.encrypted {
+                    let _ = std::fs::remove_file(&key_path);
+                }
+                if rolled_back {
+                    match open_vault(&vault) {
+                        Ok(db) => {
+                            *guard = Some(db);
+                            Err(format!(
+                                "the restored vault failed to open ({e}); the previous vault was put back"
+                            ))
+                        }
+                        Err(e2) => Err(format!(
+                            "the restored vault failed to open ({e}) and the previous vault could not be reopened ({e2}); safety copy: {}",
+                            safety_path.display()
+                        )),
+                    }
+                } else {
+                    Err(format!(
+                        "the restored vault failed to open ({e}) and the previous vault could not be copied back; safety copy: {}",
+                        safety_path.display()
+                    ))
+                }
+            }
+        }
+    })();
+
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    outcome
+}
+
 mod commands_import;
 
 use commands_import::{detect_profiles, import_history_file, import_session_file};
@@ -919,6 +1603,7 @@ use commands_import::{detect_profiles, import_history_file, import_session_file}
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -972,67 +1657,67 @@ pub fn run() {
             let db = open_vault(&path)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
             let _ = db.integrity_check();
+            let paused_at_start = db.settings().recording_paused;
             app.manage(AppState {
                 db: Mutex::new(Some(db)),
             });
 
-            // Auto-backup: check hourly; back up when the last copy is older
-            // than 24h, then prune to `backup_keep` copies. Runs on its own
+            // Autostart registers `tabvault.exe --minimized`; honour it by
+            // starting in the tray without flashing the window.
+            if std::env::args().any(|a| a == "--minimized" || a == "--tray") {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+
+            // Auto-maintenance: check at boot and then hourly. Retention runs
+            // once a day (or immediately on first boot), and daily backup is
+            // taken when the last copy is older than 24h. Both run on their own
             // connection so the UI thread never blocks on I/O.
             std::thread::spawn(|| {
                 loop {
-                    std::thread::sleep(std::time::Duration::from_secs(3600));
-                    let path = match vault_path() {
-                        Ok(p) => p,
-                        Err(_) => continue,
-                    };
-                    let db = match open_vault(&path) {
-                        Ok(d) => d,
-                        Err(_) => continue,
-                    };
-                    let settings = db.settings();
-                    if !settings.daily_backup {
-                        continue;
-                    }
-                    let last: i64 = db
-                        .conn()
-                        .query_row(
-                            "SELECT COALESCE(MAX(CAST(value AS INTEGER)), 0) FROM settings WHERE key = 'last_backup_ms'",
-                            [],
-                            |r| r.get::<_, i64>(0),
-                        )
-                        .unwrap_or(0);
-                    let now = tv_core::time::now_ms();
-                    if now - last < 24 * 3600 * 1000 {
-                        continue;
-                    }
-                    let backup_dir = path.parent().map(|p| p.join("backups")).unwrap_or_else(|| PathBuf::from("."));
-                    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                    let dest = backup_dir.join(format!("tabvault-{stamp}.db"));
-                    if write::backup_database(&db, &dest).is_ok() {
-                        let _ = db.set_setting("last_backup_ms", &now);
-                        // Prune old backups, keeping the newest `backup_keep`.
-                        if let Ok(entries) = std::fs::read_dir(&backup_dir) {
-                            let mut files: Vec<_> = entries
-                                .filter_map(|e| e.ok())
-                                .filter(|e| e.file_name().to_string_lossy().starts_with("tabvault-"))
-                                .collect();
-                            files.sort_by_key(|e| {
-                                e.metadata()
-                                    .and_then(|m| m.modified())
-                                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-                            });
-                            let keep = settings.backup_keep as usize;
-                            while files.len() > keep {
-                                if let Some(oldest) = files.first() {
-                                    let _ = std::fs::remove_file(oldest.path());
-                                    files.remove(0);
-                                } else {
-                                    break;
+                    if let Ok(path) = vault_path() {
+                        if let Ok(db) = open_vault(&path) {
+                            let settings = db.settings();
+                            let now = tv_core::time::now_ms();
+                            let last_retention: i64 = db
+                                .conn()
+                                .query_row(
+                                    "SELECT COALESCE(MAX(CAST(value AS INTEGER)), 0) FROM settings WHERE key = 'last_retention_ms'",
+                                    [],
+                                    |r| r.get::<_, i64>(0),
+                                )
+                                .unwrap_or(0);
+                            if now - last_retention >= 24 * 3600 * 1000 {
+                                if write::apply_retention(&db, now).is_ok() {
+                                    let _ = db.set_setting("last_retention_ms", &now);
+                                }
+                            }
+                            if settings.daily_backup {
+                                let last_backup: i64 = db
+                                    .conn()
+                                    .query_row(
+                                        "SELECT COALESCE(MAX(CAST(value AS INTEGER)), 0) FROM settings WHERE key = 'last_backup_ms'",
+                                        [],
+                                        |r| r.get::<_, i64>(0),
+                                    )
+                                    .unwrap_or(0);
+                                if now - last_backup >= 24 * 3600 * 1000 {
+                                    let backup_dir = path
+                                        .parent()
+                                        .map(|p| p.join("backups"))
+                                        .unwrap_or_else(|| PathBuf::from("."));
+                                    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                                    let dest = backup_dir.join(format!("tabvault-{stamp}.db"));
+                                    if write::backup_database(&db, &dest).is_ok() {
+                                        let _ = db.set_setting("last_backup_ms", &now);
+                                        prune_backups(&backup_dir, settings.backup_keep as usize);
+                                    }
                                 }
                             }
                         }
                     }
+                    std::thread::sleep(std::time::Duration::from_secs(3600));
                 }
             });
 
@@ -1042,18 +1727,27 @@ pub fn run() {
             let restore_item = tauri::menu::MenuItemBuilder::with_id("restore_last", "Restore Last Closed Window (Ctrl+Alt+R)").build(app)?;
             let repin_item = tauri::menu::MenuItemBuilder::with_id("restore_pins", "Re-pin current pinned tabs").build(app)?;
             let sep = tauri::menu::PredefinedMenuItem::separator(app)?;
-            let pause_item = tauri::menu::MenuItemBuilder::with_id("pause", "Pause Recording").build(app)?;
+            let pause_item = tauri::menu::MenuItemBuilder::with_id(
+                "pause",
+                if paused_at_start { "Resume Recording" } else { "Pause Recording" },
+            )
+            .build(app)?;
             let quit_item = tauri::menu::MenuItemBuilder::with_id("quit", "Quit TabVault").build(app)?;
             let menu = tauri::menu::MenuBuilder::new(app)
                 .items(&[&open_item, &recent_item, &restore_item, &repin_item, &sep, &pause_item, &quit_item])
                 .build()?;
 
-            let tray = tauri::tray::TrayIconBuilder::with_id("main")
+            let mut tray_builder = tauri::tray::TrayIconBuilder::with_id("main")
                 .menu(&menu)
                 .tooltip("TabVault — your tabs are protected")
                 .on_menu_event(|app, event| {
                     match event.id.as_ref() {
-                        "open" | "recent" => show_main_window(app),
+                        "open" => show_main_window(app),
+                        "recent" => {
+                            show_main_window(app);
+                            // The React shell listens for this and switches screens.
+                            let _ = app.emit("navigate", "recently");
+                        }
                         "restore_last" => {
                             let _ = (|| {
                                 let path = vault_path().ok()?;
@@ -1077,11 +1771,9 @@ pub fn run() {
                         }
                         "pause" => {
                             let paused = toggle_pause_from_ui(app);
-                            if let Some(item) = app.menu().and_then(|m| m.get("pause")) {
-                                let _ = item.as_menuitem().map(|i| {
-                                    i.set_text(if paused { "Resume Recording" } else { "Pause Recording" })
-                                });
-                            }
+                            sync_tray_pause_menu(app, paused);
+                            // Let an open window update its paused indicator immediately.
+                            let _ = app.emit("settings-changed", paused);
                         }
                         "quit" => app.exit(0),
                         _ => {}
@@ -1097,8 +1789,11 @@ pub fn run() {
                         let app = tray.app_handle().clone();
                         show_main_window(&app);
                     }
-                })
-                .build(app)?;
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let tray = tray_builder.build(app)?;
             let _ = tray;
 
             // System-wide Ctrl+Alt+R hotkey drives the restore too.
@@ -1121,9 +1816,30 @@ pub fn run() {
 
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
+                let minimise = vault_path()
+                    .ok()
+                    .and_then(|path| open_vault(&path).ok())
+                    .map(|db| db.settings().minimise_to_tray)
+                    .unwrap_or(false);
+                if minimise {
+                    // Closing the window keeps TabVault in the tray; Quit from
+                    // the tray menu exits explicitly.
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             dashboard,
             import_batches,
+            import_batch_counts,
+            undo_import_batch,
+            activity_by_day,
             browser_profiles,
             recently_closed,
             closed_windows,
@@ -1131,6 +1847,9 @@ pub fn run() {
             restore_tabs,
             restore_window,
             restore_snapshot,
+            restore_snapshot_window,
+            restore_snapshot_tab,
+            compare_snapshots,
             restore_last_closed_window,
             restore_pinned_site,
             recent_restore_requests,
@@ -1147,6 +1866,8 @@ pub fn run() {
             retention_run,
             retention_preview,
             backup_now,
+            list_backups,
+            restore_backup,
             open_data_folder,
             export_json,
             export_html,

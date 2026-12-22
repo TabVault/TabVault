@@ -2,9 +2,10 @@
 
 ## Status (M0–M6 build complete and verified end-to-end)
 
-- [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 3 migrations), native
+- [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
-      (Session_*/Tabs_*) + mozlz4 (Firefox) parsers. 76 unit tests green. Recover-from-the-past results grouped by source file in the UI.
+      (Session_*/Tabs_*) + mozlz4 (Firefox) parsers. 80+ unit tests green.
+      Recover-from-the-past results grouped by source file in the UI.
 - [x] **M2** — Extension capture (MV3, Chrome/Edge/Firefox, polyfill),
       offline queue with flush-on-reconnect, native-host registration script
       (HKCU, all three browsers), verified live in Chrome for Testing.
@@ -20,6 +21,15 @@
       script.
 - [x] **M6** — Encryption at rest (DPAPI-wrapped SQLCipher key), daily backup,
       autostart, retention, exports (JSON/HTML), import seed, settings UI.
+- [x] **M7** — Hardening pass: migration runner transactions, idempotent
+      session/history imports, live "currently pinned" reconciliation,
+      restore-job leases with bounded retries, per-day visit rollups for
+      Most Used, automatic daily retention + backup, tray minimize/start
+      minimized, and instant theme/pause sync between tray and UI.
+- [x] **M8** — Power features: undoable import batches, per-window snapshot
+      restore, snapshot comparison grouped by window with before/after field
+      values, in-app local backup listing + safe restore (safety copy and
+      key.dpapi handled together), and a 30-day activity chart.
 
 ### Verified end-to-end on this machine
 

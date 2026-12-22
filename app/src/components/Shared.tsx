@@ -46,6 +46,9 @@ export function sourceLabel(source: string): string {
     case 'firefox_sessionstore': return 'Firefox file';
     case 'firefox_places': return 'Firefox history';
     case 'chromium_history': return 'Chrome/Edge history';
+    case 'browser_sessions': return 'Browser sessions';
+    case 'browser_history': return 'Browser history';
+    case 'seed_json': return 'Seed JSON';
     case 'import': return 'Imported';
     default: return source;
   }

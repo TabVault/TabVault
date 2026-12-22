@@ -350,6 +350,43 @@ Migration {
 -- ---------------------------------------------------------------------------
 ALTER TABLE pinned_sites ADD COLUMN group_color TEXT;
 "#,
+},
+Migration {
+    version: 5,
+    name: "restore_leases_and_daily_visits",
+    sql: r#"
+-- ---------------------------------------------------------------------------
+-- Restore-job leases: a job the extension picked up ('sent') but never
+-- acknowledged can be reclaimed a bounded number of times instead of being
+-- stuck forever.
+-- ---------------------------------------------------------------------------
+ALTER TABLE restore_requests ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+
+-- ---------------------------------------------------------------------------
+-- Daily visit rollups: `visit_stats` remains the all-time aggregate, while
+-- this table lets "Most Used" show accurate today / week / month totals.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS visit_daily (
+    browser     TEXT    NOT NULL,
+    profile     TEXT    NOT NULL,
+    url_key     TEXT    NOT NULL,
+    day_ms      INTEGER NOT NULL,
+    visit_count INTEGER NOT NULL DEFAULT 0,
+    active_ms   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (browser, profile, url_key, day_ms)
+);
+CREATE INDEX IF NOT EXISTS ix_visit_daily_day
+    ON visit_daily (day_ms, browser, profile);
+
+-- Seed the rollup from existing all-time stats (one bucket at the last-seen
+-- day) so Most Used period views are not empty after upgrading. New live
+-- traffic is bucketed precisely from here on.
+INSERT OR IGNORE INTO visit_daily (browser, profile, url_key, day_ms, visit_count, active_ms)
+SELECT browser, profile, url_key,
+       last_seen_ms - (last_seen_ms % 86400000),
+       visit_count, active_ms
+FROM visit_stats;
+"#,
 }];
 
 #[cfg(test)]

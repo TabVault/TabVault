@@ -66,7 +66,7 @@ fn main() {
             .map(|t| t.to_tab_record(&browser, &profile, true))
             .collect();
         if tabs.len() > 1 || w.closing {
-            write::import_recovered_window(
+            let stats = write::import_recovered_window(
                 &db,
                 batch,
                 &browser,
@@ -77,7 +77,7 @@ fn main() {
                 "chromium_snss",
             )
             .expect("import window");
-            imported += tabs.len();
+            imported += stats.items_imported;
         } else if let Some(tab) = tabs.into_iter().next() {
             let stats = write::import_recovered_tabs(
                 &db,

@@ -64,4 +64,10 @@ $('openApp').addEventListener('click', () => {
   void host.send({ type: 'openApp' });
 });
 
+// Settings and host status live in storage; keep the open popup in sync when
+// the vault pushes a new copy or the connection changes.
+browser.storage.onChanged.addListener((_changes, area) => {
+  if (area === 'local') void refresh();
+});
+
 void refresh();

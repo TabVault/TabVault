@@ -110,31 +110,28 @@ impl Db {
     /// Runs each pending migration in its own transaction with the version bump,
     /// so an interrupted upgrade is atomic.
     pub fn migrate(&self) -> Result<()> {
-        let current: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(max(version), 0) FROM sqlite_master \
-                 WHERE type='table' AND name='schema_migrations'",
+        // `schema_migrations` is created by migration 1, so first ask
+        // `sqlite_master` whether the table exists — never query columns that
+        // do not exist yet.
+        let has_migrations: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                           WHERE type = 'table' AND name = 'schema_migrations')",
+            [],
+            |r| r.get(0),
+        )?;
+        let current: i64 = if has_migrations {
+            self.conn.query_row(
+                "SELECT COALESCE(max(version), 0) FROM schema_migrations",
                 [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|table_exists| {
-                if table_exists == 0 {
-                    return 0;
-                }
-                self.conn
-                    .query_row(
-                        "SELECT COALESCE(max(version), 0) FROM schema_migrations",
-                        [],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
 
-        if current == 0 {
-            // The migrations table itself is created by migration 1, so we must
-            // not query it before running anything.
+        if !has_migrations {
+            // The migrations table itself is created by migration 1, so we
+            // must not query it before running anything.
             self.run_migration(&schema::MIGRATIONS[0])?;
         }
 
@@ -154,14 +151,17 @@ impl Db {
     }
 
     fn run_migration(&self, m: &schema::Migration) -> Result<()> {
-        self.conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE;\n{}\nINSERT OR REPLACE INTO schema_migrations (version, name, applied_ms) \
-             VALUES ({}, '{}', {});\nCOMMIT;",
-            m.sql,
-            m.version,
-            m.name,
-            crate::time::now_ms(),
-        ))?;
+        // A transaction rolls back automatically if a statement fails, so a
+        // failed upgrade never leaves a half-applied migration (or an open
+        // transaction that breaks the next attempt).
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(m.sql)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO schema_migrations (version, name, applied_ms)
+             VALUES (?1, ?2, ?3)",
+            rusqlite::params![m.version, m.name, crate::time::now_ms()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -397,7 +397,7 @@ mod tests {
             .conn()
             .query_row("SELECT max(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         // Re-opening must not re-run or fail.
         drop(db);
         let db = Db::open(&path, None).unwrap();
@@ -405,7 +405,7 @@ mod tests {
             .conn()
             .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 4);
+        assert_eq!(count, 5);
     }
 
     #[test]

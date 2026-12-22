@@ -1,6 +1,11 @@
 // TabVault desktop shell: sidebar + screens, global hotkeys, pause state.
+//
+// The vault is the single source of truth. Settings changed from the tray or
+// another window are picked up whenever this window regains focus; changes
+// made in the Settings screen are pushed back into the shell immediately.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import Sidebar, { type Screen } from './components/Sidebar';
 import RecentlyClosed from './components/RecentlyClosed';
 import Timeline from './components/Timeline';
@@ -9,39 +14,117 @@ import MostUsed from './components/MostUsed';
 import Settings from './components/Settings';
 import Recover from './components/Recover';
 import GlobalSearch from './components/GlobalSearch';
-import { api } from './api';
+import { api, type Settings as SettingsData } from './api';
 import { notifyRestoreResult } from './components/restoreFeedback';
+
+const SCREENS: Screen[] = ['recently', 'timeline', 'pinned', 'mostused', 'recover', 'settings'];
+
+function isScreen(value: unknown): value is Screen {
+  return typeof value === 'string' && (SCREENS as string[]).includes(value);
+}
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('recently');
   const [searchOpen, setSearchOpen] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [theme, setTheme] = useState<SettingsData['theme']>('system');
   const [stats, setStats] = useState<{ closedTabs: number; snapshots: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
 
   const notify = useCallback((message: string) => {
     setToast(message);
-    window.clearTimeout((notify as { _t?: number })._t);
-    (notify as { _t?: number })._t = window.setTimeout(() => setToast(null), 6000);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 6000);
   }, []);
 
-  // Load settings + dashboard stats once at boot, then refresh stats on focus.
-  useEffect(() => {
-    void api.settingsGet().then((s) => {
-      setPaused(s.recordingPaused);
-      document.documentElement.dataset.theme =
-        s.theme === 'system' ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : s.theme;
-      if (s.theme === 'system') {
-        const media = window.matchMedia('(prefers-color-scheme: light)');
-        const listener = () => {
-          document.documentElement.dataset.theme = media.matches ? 'light' : 'dark';
-        };
-        media.addEventListener('change', listener);
-        return () => media.removeEventListener('change', listener);
-      }
-    });
-    void api.dashboard().then((d) => setStats({ closedTabs: d.closedTabs, snapshots: d.snapshots }));
+  const applySettings = useCallback((s: SettingsData) => {
+    setPaused(s.recordingPaused);
+    setTheme(s.theme);
   }, []);
+
+  // Theme: resolved value is written to <html data-theme>; "system" follows
+  // the OS live and removes its listener on cleanup (no leaked listeners).
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const apply = () => {
+      document.documentElement.dataset.theme =
+        theme === 'system' ? (media.matches ? 'light' : 'dark') : theme;
+    };
+    apply();
+    if (theme === 'system') {
+      media.addEventListener('change', apply);
+      return () => media.removeEventListener('change', apply);
+    }
+    return undefined;
+  }, [theme]);
+
+  // Load settings + dashboard once, then refresh on focus. This is how a
+  // tray pause/resume or a Settings change in another window reaches the UI.
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => {
+      void api.settingsGet()
+        .then((s) => {
+          if (!cancelled) applySettings(s);
+        })
+        .catch(() => undefined);
+      void api.dashboard()
+        .then((d) => {
+          if (!cancelled) setStats({ closedTabs: d.closedTabs, snapshots: d.snapshots });
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [applySettings]);
+
+  // Tray "Recently Closed" emits `navigate`; switch to the requested screen.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen<string>('navigate', (event) => {
+      if (isScreen(event.payload)) setScreen(event.payload);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Tray pause/resume emits `settings-changed`; reload the vault's settings
+  // so the sidebar indicator flips even if the window was already focused.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen<boolean>('settings-changed', () => {
+      void api.settingsGet()
+        .then((s) => {
+          if (!cancelled) applySettings(s);
+        })
+        .catch(() => undefined);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [applySettings]);
+
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -66,8 +149,8 @@ export default function App() {
       if (inField) return;
       // Alt+1..6 jumps straight to a screen.
       if (e.altKey && ['1', '2', '3', '4', '5', '6'].includes(e.key)) {
-        const screens: Screen[] = ['recently', 'timeline', 'pinned', 'mostused', 'recover', 'settings'];
-        setScreen(screens[Number(e.key) - 1]);
+        e.preventDefault();
+        setScreen(SCREENS[Number(e.key) - 1]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -87,9 +170,9 @@ export default function App() {
         {screen === 'recently' && <RecentlyClosed notify={notify} />}
         {screen === 'timeline' && <Timeline notify={notify} />}
         {screen === 'pinned' && <PinnedVault notify={notify} />}
-        {screen === 'mostused' && <MostUsed />}
+        {screen === 'mostused' && <MostUsed notify={notify} />}
         {screen === 'recover' && <Recover notify={notify} />}
-        {screen === 'settings' && <Settings notify={notify} />}
+        {screen === 'settings' && <Settings notify={notify} onChanged={applySettings} />}
       </main>
 
       <GlobalSearch open={searchOpen} onClose={() => setSearchOpen(false)} notify={notify} />

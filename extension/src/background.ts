@@ -11,7 +11,7 @@
 import browser from 'webextension-polyfill';
 import { captureSnapshot, shouldSkipUrl } from './capture';
 import { host } from './host';
-import { addActiveMs, getLiveSettings, markVisit, recordClose, recentCloseCount, setFavicon, forgetTab, setLiveSettings } from './state';
+import { addActiveMs, clearRecentCloses, getLiveSettings, markVisit, recordClose, recentCloseCount, setFavicon, forgetTab, setLiveSettings } from './state';
 import { runRestoreJob } from './restore';
 import { debounce, log, nowMs, warn } from './util';
 import type { SnapshotReason } from './types';
@@ -81,6 +81,19 @@ async function setActiveTab(tabId: number | null): Promise<void> {
   activeSince = tabId !== null ? nowMs() : null;
 }
 
+/** Start the active-time clock for the tab that is already focused at boot;
+ * without this, no active time is recorded until the user switches tabs. */
+async function initActiveTab(): Promise<void> {
+  try {
+    const [tab] = (await browser.tabs.query({ active: true, lastFocusedWindow: true })) as {
+      id?: number;
+    }[];
+    await setActiveTab(tab?.id ?? null);
+  } catch {
+    await setActiveTab(null);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
@@ -108,11 +121,23 @@ browser.tabs.onUpdated.addListener(
 
 browser.tabs.onRemoved.addListener((tabId) => {
   pendingCloses += 1;
-  void recordClose();
-  void forgetTab(tabId);
-  void setActiveTab(null);
-  void massCloseCheck();
-  scheduleCapture();
+  void (async () => {
+    await recordClose();
+    // Roll the active clock into the tab before forgetting it, and only clear
+    // the active-tab pointer when the *active* tab was the one removed. Then
+    // immediately adopt whichever tab the browser made active next so active
+    // time does not stop until another event happens to fire.
+    if (activeTabId === tabId) {
+      await setActiveTab(null);
+      await forgetTab(tabId);
+      await initActiveTab();
+    } else {
+      await forgetTab(tabId);
+    }
+    if (!(await massCloseCheck())) {
+      scheduleCapture();
+    }
+  })();
 });
 
 browser.tabs.onMoved.addListener(() => {
@@ -133,15 +158,13 @@ browser.tabs.onActivated.addListener((activeInfo) => {
 
 browser.windows.onFocusChanged.addListener((windowId) => {
   if (windowId === browser.windows.WINDOW_ID_NONE) {
-    void rollActiveClock();
-    activeTabId = null;
-    activeSince = null;
+    void setActiveTab(null);
     return;
   }
   // Focus moved to another window: the previously focused tab is no longer active.
-  void setActiveTab(null);
   void (async () => {
     try {
+      await setActiveTab(null);
       const [tab] = (await browser.tabs.query({ active: true, windowId })) as { id?: number }[];
       await setActiveTab(tab?.id ?? null);
     } catch {
@@ -161,12 +184,20 @@ browser.windows.onRemoved.addListener((_windowId) => {
   // the browser is exiting (Alt+F4 / window X / File > Exit) the service
   // worker may be torn down before a 1.5 s debounce fires, and the close
   // would otherwise never reach the vault.
+  //
+  // We do NOT call recordClose here: tabs.onRemoved already recorded each
+  // tab, and adding one more event for the window would double-count the
+  // threshold (and fire mass-close too early).
   void (async () => {
-    await recordClose();
     const settings = await getLiveSettings();
     const count = await recentCloseCount(settings.massCloseWindowSecs * 1000);
-    await capture(count >= settings.massCloseTabThreshold ? 'mass_close' : 'tab_closed');
-    await massCloseCheck();
+    if (count >= settings.massCloseTabThreshold) {
+      pendingCloses = Math.max(pendingCloses, count);
+      await capture('mass_close');
+      await clearRecentCloses();
+    } else {
+      await capture('tab_closed');
+    }
   })();
 });
 
@@ -187,40 +218,31 @@ if (tabGroupsApi) {
 // ---------------------------------------------------------------------------
 // Mass-close detection (in addition to the host's)
 // ---------------------------------------------------------------------------
+//
+// The host owns the notification: it checks the vault's authoritative
+// `notifyOnMassClose` setting and sends a `notify` message, which this worker
+// shows with `browser.notifications.create`. Showing a second notification
+// here would produce duplicate toasts for every mass close.
 
-// Rate-limit the mass-close toast so one Alt+F4 with many tabs produces ONE
-// notification, not one per closed tab.
-let lastMassCloseToastAt = 0;
-const MASS_CLOSE_TOAST_COOLDOWN_MS = 15_000;
-
-async function massCloseCheck(): Promise<void> {
+async function massCloseCheck(): Promise<boolean> {
   // Startup grace: while the browser is rebuilding windows, don't flag
   // anything. Capture itself is unaffected.
-  if (Date.now() - workerStartedAt < STARTUP_GRACE_MS) return;
+  if (Date.now() - workerStartedAt < STARTUP_GRACE_MS) return false;
   const settings = await getLiveSettings();
   const threshold = settings.massCloseTabThreshold;
   const windowMs = settings.massCloseWindowSecs * 1000;
   const count = await recentCloseCount(windowMs);
   if (count >= threshold) {
     // Tell the host this is a mass close; it flags a recovery point and
-    // notifies the user. We also notify ourselves so it works pre-host-install.
+    // notifies the user (if the setting is enabled in the vault).
     pendingCloses = Math.max(pendingCloses, count);
+    // Reset the window before the capture so each following close does not
+    // re-trigger another recovery point for the same accident.
+    await clearRecentCloses();
     await capture('mass_close');
-    if (settings.notifyOnMassClose && Date.now() - lastMassCloseToastAt > MASS_CLOSE_TOAST_COOLDOWN_MS) {
-      lastMassCloseToastAt = Date.now();
-      try {
-        await browser.notifications.create({
-          type: 'basic',
-          iconUrl: browser.runtime.getURL('icons/icon-128.png'),
-          title: `${count} tabs just closed`,
-          message: 'TabVault flagged this as a recovery point. Open TabVault to restore?',
-          priority: 2,
-        });
-      } catch (error) {
-        warn('notification failed', error);
-      }
-    }
+    return true;
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -233,7 +255,8 @@ host.onMessage(async (message) => {
       if (message.settings) {
         // The vault is the single source of truth for live settings; apply the
         // pushed copy so capture decisions match the desktop app instantly.
-        void setLiveSettings({
+        const previous = await getLiveSettings();
+        await setLiveSettings({
           paused: message.settings.paused,
           captureIntervalSecs: message.settings.captureIntervalSecs,
           captureIncognito: message.settings.captureIncognito,
@@ -241,6 +264,12 @@ host.onMessage(async (message) => {
           massCloseTabThreshold: message.settings.massCloseTabThreshold,
           massCloseWindowSecs: message.settings.massCloseWindowSecs,
         });
+        // Recreate the alarm only when the interval actually changed: creating
+        // it on every poll would reset the countdown every 30 seconds and the
+        // capture alarm would never fire.
+        if (previous.captureIntervalSecs !== message.settings.captureIntervalSecs) {
+          await configureAlarms();
+        }
       }
       for (const job of message.jobs) {
         const error = await runRestoreJob(job);
@@ -262,7 +291,7 @@ host.onMessage(async (message) => {
       }
       break;
     }
-    case 'host_error':
+    case 'hostError':
       warn('host reported error', message.code, message.message);
       break;
     default:
@@ -319,6 +348,7 @@ browser.runtime.onInstalled.addListener(() => {
   void (async () => {
     await configureAlarms();
     await host.hello();
+    await initActiveTab();
     await capture('startup');
   })();
 });
@@ -327,6 +357,7 @@ browser.runtime.onStartup.addListener(() => {
   void (async () => {
     await configureAlarms();
     await host.hello();
+    await initActiveTab();
     // On browser startup, the extension sees only the tabs the browser re-opened;
     // the vault's history is the source of truth for everything else.
     await capture('startup');
@@ -337,4 +368,5 @@ browser.runtime.onStartup.addListener(() => {
 void (async () => {
   await configureAlarms();
   await host.ensureConnected();
+  await initActiveTab();
 })();

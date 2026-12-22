@@ -89,7 +89,7 @@ pub struct ClosedTabFilter {
 
 impl ClosedTabFilter {
     pub fn limit(&self) -> u32 {
-        self.limit.unwrap_or(200).clamp(1, 1000)
+        self.limit.unwrap_or(200).clamp(1, 10_000)
     }
     pub fn offset(&self) -> u32 {
         self.offset.unwrap_or(0)
@@ -331,7 +331,7 @@ pub fn list_snapshots(
         binds.push(Box::new(b.to_string()));
     }
     sql.push_str(" ORDER BY taken_ms DESC LIMIT ? OFFSET ?");
-    binds.push(Box::new(limit.clamp(1, 1000) as i64));
+    binds.push(Box::new(limit.clamp(1, 10_000) as i64));
     binds.push(Box::new(offset as i64));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
@@ -456,52 +456,132 @@ pub struct SiteStatRow {
 }
 
 /// `window`: `day` | `week` | `month` | `all`.
+///
+/// Period views sum the daily rollups (`visit_daily`) so "Today" really means
+/// today, not "every visit ever recorded on a site last seen today". The
+/// all-time view sums the aggregate `visit_stats` table.
 pub fn top_sites(
     conn: &Connection,
     window: &str,
     metric: &str,
     limit: u32,
 ) -> Result<Vec<SiteStatRow>> {
+    let now = crate::time::now_ms();
+    let today = crate::time::local_day_start_ms(now);
     let since = match window {
-        "day" => Some(crate::time::now_ms() - 86_400_000),
-        "week" => Some(crate::time::now_ms() - 7 * 86_400_000),
-        "month" => Some(crate::time::now_ms() - 30 * 86_400_000),
+        "day" => Some(today),
+        "week" => Some(today - 6 * 86_400_000),
+        "month" => Some(today - 29 * 86_400_000),
         _ => None,
     };
+    let limit = limit.clamp(1, 500) as i64;
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SiteStatRow> {
+        Ok(SiteStatRow {
+            id: r.get(0)?,
+            url: r.get(1)?,
+            url_key: r.get(2)?,
+            domain: r.get(3)?,
+            title: r.get(4)?,
+            favicon: r.get(5)?,
+            visit_count: r.get(6)?,
+            active_ms: r.get(7)?,
+            last_seen_ms: r.get(8)?,
+            first_seen_ms: r.get(9)?,
+            pinned: r.get::<_, i64>(10)? != 0,
+        })
+    };
+
+    if let Some(since) = since {
+        let order = match metric {
+            "active" => "total_active DESC, total_visits DESC",
+            _ => "total_visits DESC, total_active DESC",
+        };
+        let sql = format!(
+            "SELECT s.id, s.url, s.url_key, s.domain, s.title, s.favicon,
+                    COALESCE(SUM(d.visit_count), 0) AS total_visits,
+                    COALESCE(SUM(d.active_ms), 0) AS total_active,
+                    MAX(s.last_seen_ms), s.first_seen_ms, s.pinned
+             FROM visit_stats s
+             JOIN visit_daily d
+               ON d.browser = s.browser AND d.profile = s.profile AND d.url_key = s.url_key
+             WHERE d.day_ms >= ?1
+             GROUP BY s.id
+             ORDER BY {order}
+             LIMIT ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params![since, limit], |r| map_row(r))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        return Ok(rows);
+    }
+
     let order = match metric {
         "active" => "active_ms DESC",
         _ => "visit_count DESC, active_ms DESC",
     };
-    let mut sql = format!(
-        "SELECT id, url, url_key, domain, title, favicon, visit_count, active_ms, last_seen_ms, first_seen_ms, pinned
-         FROM visit_stats WHERE 1=1"
+    let sql = format!(
+        "SELECT id, url, url_key, domain, title, favicon, visit_count, active_ms,
+                last_seen_ms, first_seen_ms, pinned
+         FROM visit_stats
+         ORDER BY {order}
+         LIMIT ?1"
     );
-    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-    if let Some(s) = since {
-        sql.push_str(" AND last_seen_ms >= ?");
-        binds.push(Box::new(s));
-    }
-    sql.push_str(&format!(" ORDER BY {order} LIMIT ?"));
-    binds.push(Box::new(limit.clamp(1, 500) as i64));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())), |r| {
-            Ok(SiteStatRow {
-                id: r.get(0)?,
-                url: r.get(1)?,
-                url_key: r.get(2)?,
-                domain: r.get(3)?,
-                title: r.get(4)?,
-                favicon: r.get(5)?,
-                visit_count: r.get(6)?,
-                active_ms: r.get(7)?,
-                last_seen_ms: r.get(8)?,
-                first_seen_ms: r.get(9)?,
-                pinned: r.get::<_, i64>(10)? != 0,
-            })
-        })?
+        .query_map(rusqlite::params![limit], |r| map_row(r))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// One day in the activity chart, aggregated across every browser/profile.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DayActivity {
+    pub day_ms: i64,
+    pub visit_count: i64,
+    pub active_ms: i64,
+}
+
+/// Returns one row per day for the last `days` days (oldest first), filling
+/// days with no activity as zeros. Aggregates come from the daily rollups.
+pub fn daily_activity(conn: &Connection, days: u32, now: i64) -> Result<Vec<DayActivity>> {
+    let days = days.clamp(1, 90);
+    let today = crate::time::local_day_start_ms(now);
+    let earliest = today - days as i64 * 86_400_000;
+    let mut by_day: std::collections::BTreeMap<i64, (i64, i64)> =
+        std::collections::BTreeMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT day_ms, COALESCE(SUM(visit_count), 0), COALESCE(SUM(active_ms), 0)
+             FROM visit_daily
+             WHERE day_ms >= ?1
+             GROUP BY day_ms",
+        )?;
+        let rows = stmt.query_map([earliest], |r| {
+            Ok((r.get::<_, i64>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+        })?;
+        for row in rows {
+            let (day, totals) = row?;
+            by_day.insert(day, totals);
+        }
+    }
+
+    let mut out = Vec::with_capacity(days as usize);
+    let mut seen = std::collections::BTreeSet::new();
+    for offset in (0..days as i64).rev() {
+        let day = crate::time::local_day_start_ms(now - offset * 86_400_000);
+        if !seen.insert(day) {
+            continue;
+        }
+        let (visit_count, active_ms) = by_day.get(&day).copied().unwrap_or((0, 0));
+        out.push(DayActivity {
+            day_ms: day,
+            visit_count,
+            active_ms,
+        });
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------

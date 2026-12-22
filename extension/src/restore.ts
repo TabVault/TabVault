@@ -51,11 +51,15 @@ async function openTab(
   tab: RestoreTab,
   windowId: number | undefined,
   skipOpen: boolean,
+  existingKeys?: Set<string>,
 ): Promise<{ id: number | null; error: string | null }> {
   if (skipOpen) {
-    const existing = (await browser.tabs.query({})) as { url?: string }[];
-    const key = normalizeUrlKey(tab.url);
-    if (existing.some((t) => normalizeUrlKey(t.url ?? '') === key)) {
+    let existing = existingKeys;
+    if (!existing) {
+      const tabs = (await browser.tabs.query({})) as { url?: string }[];
+      existing = new Set(tabs.map((t) => normalizeUrlKey(t.url ?? '')));
+    }
+    if (existing.has(normalizeUrlKey(tab.url))) {
       return { id: null, error: null }; // already open — nothing to do
     }
   }
@@ -116,9 +120,25 @@ async function openBatchIntoWindow(
 
   let targetWindowId: number | undefined;
   let remaining = tabs;
+  // Snapshot the set of already-open URLs once. This both avoids a
+  // tabs.query() per tab and ensures two tabs with the same URL *inside* the
+  // restore batch are both opened (instead of the second skipping the first).
+  let existingKeys: Set<string> | undefined;
+  if (skipOpen) {
+    const existing = (await browser.tabs.query({})) as { url?: string }[];
+    existingKeys = new Set(existing.map((t) => normalizeUrlKey(t.url ?? '')));
+  }
 
   if (newWindow) {
-    const first = tabs[0];
+    // Skip already-open tabs before creating the window; otherwise the first
+    // tab would be opened even with "skip already-open" on.
+    const firstIndex = skipOpen
+      ? tabs.findIndex((t) => !existingKeys?.has(normalizeUrlKey(t.url)))
+      : 0;
+    if (firstIndex === -1) {
+      return { errors, created };
+    }
+    const first = tabs[firstIndex];
     try {
       const createdWindow = (await browser.windows.create({
         url: first.url,
@@ -129,7 +149,7 @@ async function openBatchIntoWindow(
         const pair = await fixUpCreatedTab(first, targetWindowId);
         if (pair) created.push(pair);
       }
-      remaining = tabs.slice(1);
+      remaining = tabs.slice(firstIndex + 1);
     } catch (error) {
       errors.push(`new window: ${error instanceof Error ? error.message : String(error)}`);
       return { errors, created };
@@ -137,7 +157,7 @@ async function openBatchIntoWindow(
   }
 
   for (const tab of remaining) {
-    const outcome = await openTab(tab, targetWindowId, skipOpen);
+    const outcome = await openTab(tab, targetWindowId, skipOpen, existingKeys);
     if (outcome.error) {
       errors.push(outcome.error);
       continue;

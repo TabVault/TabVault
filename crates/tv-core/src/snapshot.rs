@@ -148,6 +148,9 @@ pub fn diff(before: &BrowserSnapshot, after: &BrowserSnapshot) -> SnapshotDiff {
                 if old.group_name != tab.group_name || old.group_color != tab.group_color {
                     fields.push("group");
                 }
+                if old.tab_index != tab.tab_index {
+                    fields.push("index");
+                }
                 if !fields.is_empty() {
                     out.changed.push(TabChange {
                         before: old.clone(),
@@ -312,24 +315,31 @@ pub fn should_skip_url(url: &str, exclusions: &[String]) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     if lower == "about:blank"
         || lower.starts_with("chrome://newtab")
+        || lower.starts_with("chrome://new-tab-page")
         || lower.starts_with("edge://newtab")
         || lower.starts_with("devtools://")
         || lower.starts_with("chrome-extension://")
         || lower.starts_with("moz-extension://")
+        || lower.starts_with("chrome-search://")
+        || lower.starts_with("chrome-untrusted://")
+        || lower.starts_with("view-source:")
         || lower.starts_with("about:newtab")
         || lower.starts_with("about:home")
+        || lower.starts_with("about:privatebrowsing")
     {
         return true;
     }
     if url_util::is_excluded(url, exclusions) {
         return true;
     }
-    // Never store a URL that embeds credentials.
-    if let Some(after_scheme) = url.split_once("://").map(|(_, r)| r) {
-        if let Some((userinfo, _)) = after_scheme.split_once('@') {
-            if userinfo.contains(':') {
-                return true;
-            }
+    // Never store a URL that embeds credentials. Inspect only the authority:
+    // an `@` in a path or query is not userinfo.
+    if let Some((_, after_scheme)) = url.split_once("://") {
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        if after_scheme[..authority_end].contains('@') {
+            return true;
         }
     }
     false
@@ -439,6 +449,46 @@ mod tests {
         assert_eq!(d.changed[0].fields, vec!["pinned"]);
         assert_eq!(d.tab_delta(), 0);
         assert!(!d.is_empty());
+    }
+
+    #[test]
+    fn reordering_a_tracked_tab_is_reported_as_an_index_change() {
+        let mut a = tab("https://a.com", 0, false);
+        a.browser_tab_id = Some("10".into());
+        let mut b = tab("https://b.com", 1, false);
+        b.browser_tab_id = Some("11".into());
+        let before = snap(vec![a, b]);
+
+        let mut a2 = tab("https://a.com", 1, false);
+        a2.browser_tab_id = Some("10".into());
+        let mut b2 = tab("https://b.com", 0, false);
+        b2.browser_tab_id = Some("11".into());
+        let after = snap(vec![b2, a2]);
+
+        let d = diff(&before, &after);
+        assert_eq!(d.changed.len(), 2);
+        assert!(d.changed.iter().all(|c| c.fields == vec!["index"]));
+    }
+
+    #[test]
+    fn diff_reports_url_title_pin_group_and_index_changes() {
+        let mut before_tab = tab("https://a.com", 0, false);
+        before_tab.browser_tab_id = Some("10".into());
+        let before = snap(vec![before_tab]);
+
+        let mut after_tab = tab("https://b.com", 2, true);
+        after_tab.browser_tab_id = Some("10".into());
+        after_tab.title = "New title".into();
+        after_tab.group_name = Some("Work".into());
+        after_tab.group_color = Some("blue".into());
+        let after = snap(vec![after_tab]);
+
+        let d = diff(&before, &after);
+        assert_eq!(d.changed.len(), 1);
+        assert_eq!(
+            d.changed[0].fields,
+            vec!["url", "title", "pinned", "group", "index"]
+        );
     }
 
     #[test]
@@ -575,7 +625,10 @@ mod tests {
     #[test]
     fn credential_urls_are_never_stored() {
         assert!(should_skip_url("https://user:pass@example.com/x", &[]));
+        assert!(should_skip_url("https://user@example.com/x", &[]));
         assert!(!should_skip_url("https://example.com/x", &[]));
+        // An @ in the path is not credentials.
+        assert!(!should_skip_url("https://example.com/path@foo", &[]));
         assert!(should_skip_url("", &[]));
     }
 }

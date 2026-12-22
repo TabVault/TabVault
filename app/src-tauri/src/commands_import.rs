@@ -171,17 +171,36 @@ pub fn import_session_file(
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
+    // Session files that describe a still-open window have no close time.
+    // Use the file's mtime so importing the same file twice lands on the same
+    // timestamp and dedupes instead of duplicating the tabs.
+    let fallback_ms = modified_ms(&file).unwrap_or_else(tv_core::time::now_ms);
     let kind_label = session_file_kind(&name).to_string();
     let (scratch, copied) = locked_copy(&file)?;
 
-    let result = (|| -> Result<(Vec<(tv_core::parsers::snss::RecoveredWindow, Vec<TabRecord>)>, Vec<String>), String> {
+    let result = (|| -> Result<
+        (
+            Vec<(tv_core::parsers::snss::RecoveredWindow, Vec<TabRecord>)>,
+            Vec<(TabRecord, Option<i64>)>,
+            Vec<String>,
+        ),
+        String,
+    > {
         match kind_label.as_str() {
             "session_tabs" | "session_session" => {
                 let kind = tv_core::parsers::snss::SessionFileKind::from_filename(&name)
                     .ok_or_else(|| format!("could not determine the kind of {name}"))?;
                 let bytes = std::fs::read(&copied).map_err(|e| format!("read {}: {e}", copied.display()))?;
-                let recovery = tv_core::parsers::snss::parse(&bytes, kind)
-                    .map_err(|e| format!("parse {name}: {e}"))?;
+                let recovery = match tv_core::parsers::snss::parse(&bytes, kind) {
+                    Ok(r) => r,
+                    Err(tv_core::Error::EncryptedSessionFile { version }) => {
+                        return Err(format!(
+                            "'{name}' is an OSCrypt/App-Bound encrypted SNSS v{version} file and cannot be read outside the browser. \
+                             Chrome/Edge's recent builds write v20 blobs to Sessions_Encrypted/; pick the cleartext mirror in the same profile (Sessions/) instead."
+                        ));
+                    }
+                    Err(e) => return Err(format!("parse {name}: {e}")),
+                };
                 if recovery.app_bound_blobs > 0 && recovery.commands_total == 0 {
                     return Err(format!(
                         "'{name}' is encrypted with Chrome's App-Bound Encryption and cannot be read outside the browser. \
@@ -203,7 +222,20 @@ pub fn import_session_file(
                     }
                     all.push((w.clone(), tabs));
                 }
-                Ok((all, recovery.warnings))
+                // Single-tab closes recorded by the session service are not
+                // attached to a window; importing them as loose closed tabs
+                // is the whole point of keeping the append-only log.
+                let loose: Vec<(TabRecord, Option<i64>)> = recovery
+                    .closed_tabs
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.to_tab_record(&browser_name, &profile_name, false),
+                            Some(t.closed_ms.unwrap_or(fallback_ms)),
+                        )
+                    })
+                    .collect();
+                Ok((all, loose, recovery.warnings))
             }
             "firefox_sessionstore" => {
                 let bytes = std::fs::read(&copied).map_err(|e| format!("read {}: {e}", copied.display()))?;
@@ -231,23 +263,17 @@ pub fn import_session_file(
                         tabs,
                     ));
                 }
-                let loose: Vec<TabRecord> = recovery
+                let loose: Vec<(TabRecord, Option<i64>)> = recovery
                     .closed_tabs
                     .iter()
-                    .map(|t| t.to_tab_record(&profile_name, false))
+                    .map(|t| {
+                        (
+                            t.to_tab_record(&profile_name, false),
+                            Some(t.closed_ms.unwrap_or(fallback_ms)),
+                        )
+                    })
                     .collect();
-                if !loose.is_empty() {
-                    all.push((
-                        tv_core::parsers::snss::RecoveredWindow {
-                            window_id: "loose".to_string(),
-                            closed_ms: None,
-                            tabs: Vec::new(),
-                            closing: false,
-                        },
-                        loose,
-                    ));
-                }
-                Ok((all, recovery.warnings))
+                Ok((all, loose, recovery.warnings))
             }
             _ => Err(format!(
                 "'{name}' is not a session file TabVault reads (expected Tabs_*, Session_* or a Firefox .jsonlz4)"
@@ -263,7 +289,7 @@ pub fn import_session_file(
             return Err(e);
         }
     };
-    let (windows, warnings) = outcome;
+    let (windows, loose, warnings) = outcome;
 
     let batch_id = write::begin_import_batch(&db, &kind_label, Some(&file), Some(browser.as_str()), Some(profile.as_str()))
         .map_err(|e| e.to_string())?;
@@ -280,10 +306,9 @@ pub fn import_session_file(
         if tabs.is_empty() {
             continue;
         }
-        let closed_ms = window.closed_ms;
-        pinned_imported += tabs.iter().filter(|t| t.pinned).count();
+        let closed_ms = Some(window.closed_ms.unwrap_or(fallback_ms));
         if tabs.len() > 1 || window.closing {
-            write::import_recovered_window(
+            let stats = write::import_recovered_window(
                 &db,
                 batch_id,
                 &browser,
@@ -294,7 +319,8 @@ pub fn import_session_file(
                 &kind_label,
             )
             .map_err(|e| e.to_string())?;
-            imported += tabs.len();
+            imported += stats.items_imported;
+            pinned_imported += stats.pinned_imported;
         } else if let Some(tab) = tabs.into_iter().next() {
             let stats = write::import_recovered_tabs(
                 &db,
@@ -307,7 +333,29 @@ pub fn import_session_file(
             )
             .map_err(|e| e.to_string())?;
             imported += stats.items_imported;
+            pinned_imported += stats.pinned_imported;
         }
+    }
+    // Loose closes (no window): import them in one batch so duplicate tabs
+    // within the recovered file are preserved while repeat imports dedupe.
+    found += loose.len();
+    let loose_pairs: Vec<(TabRecord, Option<i64>)> = loose
+        .into_iter()
+        .filter(|(tab, _)| !tv_core::snapshot::should_skip_url(&tab.url, &[]))
+        .collect();
+    if !loose_pairs.is_empty() {
+        let stats = write::import_recovered_tabs(
+            &db,
+            batch_id,
+            &kind_label,
+            &browser,
+            &profile,
+            &loose_pairs,
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+        imported += stats.items_imported;
+        pinned_imported += stats.pinned_imported;
     }
     write::finish_import_batch(&db, batch_id, None).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&copied);
@@ -353,6 +401,10 @@ pub fn import_history_file(
         let mut count = 0usize;
         if is_firefox {
             for row in tv_core::parsers::firefox::read_places(&conn).map_err(|e| e.to_string())? {
+                if tv_core::snapshot::should_skip_url(&row.url, &[]) {
+                    continue;
+                }
+                let last = row.last_visit_ms();
                 write::seed_visit_stats(
                     db.conn(),
                     &browser,
@@ -360,14 +412,30 @@ pub fn import_history_file(
                     &row.url,
                     &row.title,
                     row.visit_count,
-                    row.last_visit_ms(),
+                    last,
                     row.first_visit_ms(),
+                )
+                .map_err(|e| e.to_string())?;
+                write::search_docs_upsert(
+                    db.conn(),
+                    &browser,
+                    &profile,
+                    &row.url,
+                    &row.title,
+                    "visited",
+                    false,
+                    row.visit_count,
+                    0,
+                    last.unwrap_or_else(tv_core::time::now_ms),
                 )
                 .map_err(|e| e.to_string())?;
                 count += 1;
             }
         } else {
             for row in tv_core::parsers::chromium_history::read_chromium_history(&conn).map_err(|e| e.to_string())? {
+                if tv_core::snapshot::should_skip_url(&row.url, &[]) {
+                    continue;
+                }
                 write::seed_visit_stats(
                     db.conn(),
                     &browser,
@@ -379,6 +447,19 @@ pub fn import_history_file(
                     None,
                 )
                 .map_err(|e| e.to_string())?;
+                write::search_docs_upsert(
+                    db.conn(),
+                    &browser,
+                    &profile,
+                    &row.url,
+                    &row.title,
+                    "visited",
+                    false,
+                    row.visit_count,
+                    0,
+                    row.last_visit_ms.unwrap_or_else(tv_core::time::now_ms),
+                )
+                .map_err(|e| e.to_string())?;
                 count += 1;
             }
         }
@@ -388,6 +469,12 @@ pub fn import_history_file(
     })();
     match outcome {
         Ok(count) => {
+            db.conn()
+                .execute(
+                    "UPDATE import_batches SET items_found = ?1, items_imported = ?2 WHERE id = ?3",
+                    rusqlite::params![count as i64, count as i64, batch_id],
+                )
+                .map_err(|e| e.to_string())?;
             write::finish_import_batch(&db, batch_id, None).map_err(|e| e.to_string())?;
             Ok(ImportOutcome {
                 items_found: count,

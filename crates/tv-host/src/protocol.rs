@@ -143,3 +143,57 @@ impl HostMessage {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_message_type_tags_are_camel_case() {
+        let hello = HostMessage::HelloAck {
+            app_version: "1".into(),
+            capabilities: vec![],
+        };
+        assert_eq!(serde_json::to_value(&hello).unwrap()["type"], "helloAck");
+        assert_eq!(serde_json::to_value(&HostMessage::error("x", "y")).unwrap()["type"], "hostError");
+        let settings = LiveAppSettings {
+            paused: false,
+            capture_interval_secs: 60,
+            capture_incognito: false,
+            notify_on_mass_close: true,
+            mass_close_tab_threshold: 5,
+            mass_close_window_secs: 5,
+        };
+        let ack = HostMessage::AckSettings { settings };
+        assert_eq!(serde_json::to_value(&ack).unwrap()["type"], "ackSettings");
+    }
+
+    #[test]
+    fn extension_import_fields_are_camel_case() {
+        let msg = ExtensionMessage::ImportSessions {
+            entries: vec![tv_core::db::write::ImportSessionEntry {
+                url: "https://example.com/".into(),
+                title: "Example".into(),
+                pinned: false,
+                favicon: None,
+                last_active_ms: Some(123),
+            }],
+        };
+        let value = serde_json::to_value(&msg).unwrap();
+        assert_eq!(value["type"], "importSessions");
+        assert_eq!(value["entries"][0]["lastActiveMs"], 123);
+
+        let history = ExtensionMessage::ImportHistory {
+            entries: vec![tv_core::db::write::ImportHistoryEntry {
+                url: "https://example.com/".into(),
+                title: "Example".into(),
+                visit_count: 4,
+                last_visit_time: Some(456),
+            }],
+        };
+        let value = serde_json::to_value(&history).unwrap();
+        assert_eq!(value["type"], "importHistory");
+        assert_eq!(value["entries"][0]["visitCount"], 4);
+        assert_eq!(value["entries"][0]["lastVisitTime"], 456);
+    }
+}

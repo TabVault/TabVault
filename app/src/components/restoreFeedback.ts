@@ -18,13 +18,16 @@ export async function notifyRestoreResult(
     return;
   }
   notify('Restoring…');
-  const deadline = Date.now() + 8000;
+  // The extension polls the host on a 30-second alarm (and on browser
+  // events), so an 8-second wait almost never sees the result. Keep polling
+  // long enough for one alarm tick, reporting the outcome when it arrives.
+  const deadline = Date.now() + 35_000;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 750));
     try {
       const jobs = await api.recentRestoreRequests();
       const job = jobs.find((j) => j[0] === jobId);
-      if (!job) return;
+      if (!job) continue;
       const [, , status, error] = job;
       if (status === 'done') {
         notify(

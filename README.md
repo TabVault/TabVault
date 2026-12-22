@@ -119,7 +119,7 @@ npm run build        # outputs extension/dist/{chrome,edge,firefox}
 cd ..\app
 npm install
 npm run build        # UI bundle (needed by the Rust app)
-cargo build --release
+cargo build --release -p tabvault -p tabvault-host
 ```
 
 ### 3. Load the extension
@@ -213,12 +213,12 @@ Uninstall with `-Uninstall`.
 
 | Screen | What you can do |
 |---|---|
-| **Recently Closed** *(home)* | Search title/URL/domain; filter by pinned-only, browser, source, date range. Restore one tab, a selection, a whole closed window (`Restore window`), or everything selected, into a new window or the current one. Skip-already-open toggle per restore. |
-| **Timeline** | Browse every snapshot ever taken (minute/hour/day tiers). Preview exactly which windows, pinned tabs and groups existed at that moment. **Restore this snapshot** rebuilds it (pinned tabs re-pinned, groups recreated). |
-| **Pinned Vault** | Every site you ever pinned, with first/last pinned dates and group colors. **Re-pin currently pinned** re-opens exactly what you pin today; **Re-pin everything ever pinned** re-opens the full history, pinned, with original groups. Per-row **Restore** for one site at a time. Plus a tray item: **Re-pin current pinned tabs**. |
-| **Most Used** | Top sites by visit count or active time — today / this week / this month / all time. Seeded from your history database on first import. |
-| **Recover from the past** | See above. |
-| **Settings** | Capture interval, retention tiers, exclusion list, pause toggle, theme (dark/light/system), start-with-Windows, daily backup, encryption at rest, mass-close threshold, JSON/HTML export + seed import. |
+| **Recently Closed** *(home)* | Search title/URL/domain; filter by pinned-only, browser, source, date range. Restore one tab, a selection, a whole closed window (`Restore window`), or everything selected, into a new window or the current one. Skip-already-open toggle per restore. Group by source file, and **Undo import** removes exactly that batch's rows and marks it undone (re-importing works again). |
+| **Timeline** | Browse snapshots filtered by date range and browser, isolate recovery points, preview exactly which windows, pinned tabs and groups existed at that moment, **Restore window** for just one captured window, **Restore this snapshot** for all of it, and **Compare snapshots…** for added/removed/changed tabs grouped by window. |
+| **Pinned Vault** | Every site you ever pinned, with first/last pinned dates and group colors. **Re-pin currently pinned** re-opens exactly what you pin today; **Re-pin everything ever pinned** re-opens the full history, pinned, with original groups. Filter by text/browser/current state, and per-row **Restore** for one site at a time. Plus a tray item: **Re-pin current pinned tabs**. |
+| **Most Used** | Top sites by visit count or active time — today / this week / this month / all time, backed by daily visit rollups. A compact 30-day activity chart (visits or active time, hover readout) sits above the list. |
+| **Recover from the past** | See above; re-importing the same file is idempotent (rows dedupe by URL + close time). |
+| **Settings** | Capture interval, retention tiers (also applied automatically once a day), exclusion list, pause toggle, theme (live), start-with-Windows, minimize-to-tray, daily backup + backup retention, encryption at rest, mass-close threshold/window, JSON/HTML export + seed import, and a **Local backups** list (size, timestamp, readability) with safe restore (pre-restore safety copy + key.dpapi handled together). |
 
 ### Keyboard
 
@@ -279,7 +279,7 @@ is the only state).
 
 ```powershell
 . .\scripts\dev-env.ps1
-cargo test --workspace        # 70+ tests: schema/migrations, retention tiers,
+cargo test --workspace        # 80+ tests: schema/migrations, retention tiers,
                               # snapshot fingerprint/dedupe/diff, SNSS/mozlz4
                               # parsers, DPAPI, SQLCipher roundtrip, WAL
 ```

@@ -223,6 +223,83 @@ export interface ImportOutcome {
   warnings: string[];
 }
 
+export interface ImportBatchCounts {
+  tabs: number;
+  windows: number;
+}
+
+export interface DayActivity {
+  dayMs: number;
+  visitCount: number;
+  activeMs: number;
+}
+
+export interface ComparisonSide {
+  id: number;
+  takenMs: number;
+  browser: string;
+  profile: string;
+  tabCount: number;
+  windowCount: number;
+  reason: string;
+}
+
+export interface ComparisonTab {
+  snapshotId: number;
+  windowId: string;
+  tabIndex: number;
+  url: string;
+  title: string;
+  favicon: string | null;
+  pinned: boolean;
+  groupName: string | null;
+  groupColor: string | null;
+}
+
+export interface ComparisonField {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface ComparisonChange {
+  windowId: string;
+  fields: string[];
+  values: ComparisonField[];
+  before: ComparisonTab;
+  after: ComparisonTab;
+}
+
+export interface ComparisonWindow {
+  windowId: string;
+  windowAdded: boolean;
+  windowRemoved: boolean;
+  added: ComparisonTab[];
+  removed: ComparisonTab[];
+  changed: ComparisonChange[];
+}
+
+export interface SnapshotComparison {
+  before: ComparisonSide;
+  after: ComparisonSide;
+  windows: ComparisonWindow[];
+}
+
+export interface BackupInfo {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  modifiedMs: number | null;
+  readable: boolean;
+  encrypted: boolean;
+}
+
+export interface RestoreBackupOutcome {
+  restored: string;
+  safetyBackup: string;
+  encrypted: boolean;
+}
+
 export const api = {
   dashboard: () => invoke<DashboardStats>('dashboard'),
   browserProfiles: () => invoke<BrowserProfileRow[]>('browser_profiles'),
@@ -241,8 +318,15 @@ export const api = {
   timeline: (from: number | undefined, to: number | undefined, browser: string | undefined, limit = 300, offset = 0) =>
     invoke<SnapshotRow[]>('timeline', { from, to, browser, limit, offset }),
   snapshotDetail: (snapshotId: number) => invoke<BrowserSnapshot | null>('snapshot_detail', { snapshotId }),
+  compareSnapshots: (beforeId: number, afterId: number) =>
+    invoke<SnapshotComparison>('compare_snapshots', { beforeId, afterId }),
+  restoreSnapshotWindow: (snapshotId: number, windowId: string, mode: RestoreMode) =>
+    invoke<number>('restore_snapshot_window', { snapshotId, windowId, mode }),
+  restoreSnapshotTab: (snapshotId: number, windowId: string, tabIndex: number, mode: RestoreMode) =>
+    invoke<number>('restore_snapshot_tab', { snapshotId, windowId, tabIndex, mode }),
   topSites: (window: 'day' | 'week' | 'month' | 'all', metric: 'count' | 'active', limit = 30) =>
     invoke<SiteStatRow[]>('top_sites', { window, metric, limit }),
+  activityByDay: (days = 30) => invoke<DayActivity[]>('activity_by_day', { days }),
   pinnedVault: (browser?: string) => invoke<PinnedSiteRow[]>('pinned_vault', { browser }),
   repinAll: (mode: RestoreMode, scope: 'current' | 'all' = 'current') => invoke<number>('repin_all', { mode, scope }),
   restorePinnedSite: (id: number, mode: RestoreMode) => invoke<number>('restore_pinned_site', { id, mode }),
@@ -254,7 +338,11 @@ export const api = {
   retentionRun: () => invoke<Record<string, number>>('retention_run'),
   retentionPreview: () => invoke<[number, number, number, number]>('retention_preview'),
   backupNow: () => invoke<string>('backup_now'),
+  listBackups: () => invoke<BackupInfo[]>('list_backups'),
+  restoreBackup: (path: string) => invoke<RestoreBackupOutcome>('restore_backup', { path }),
   importBatches: () => invoke<ImportBatchRow[]>('import_batches'),
+  importBatchCounts: (batchId: number) => invoke<ImportBatchCounts>('import_batch_counts', { batchId }),
+  undoImportBatch: (batchId: number) => invoke<ImportBatchCounts>('undo_import_batch', { batchId }),
   openDataFolder: () => invoke<void>('open_data_folder'),
   openUrl: (url: string) => invoke<void>('open_url', { url }),
   setEncryption: (enable: boolean) => invoke<boolean>('set_encryption', { enable }),

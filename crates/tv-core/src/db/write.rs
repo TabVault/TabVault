@@ -21,7 +21,7 @@ use crate::retention;
 use crate::snapshot;
 use crate::time::now_ms;
 use crate::url_util;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -164,6 +164,47 @@ pub fn search_docs_upsert(
 // Visit statistics
 // ---------------------------------------------------------------------------
 
+/// Adds (or, for history imports, replaces with the higher known value) one
+/// day's visits in the daily rollup used by "Most Used" period filters.
+#[allow(clippy::too_many_arguments)]
+fn upsert_visit_daily(
+    conn: &Connection,
+    browser: &str,
+    profile: &str,
+    url_key: &str,
+    day_ms: i64,
+    visit_increment: i64,
+    active_increment_ms: i64,
+    replace: bool,
+) -> Result<()> {
+    if url_key.is_empty() || (visit_increment <= 0 && active_increment_ms <= 0) {
+        return Ok(());
+    }
+    let conflict = if replace {
+        "visit_count = MAX(visit_daily.visit_count, excluded.visit_count),
+         active_ms = MAX(visit_daily.active_ms, excluded.active_ms)"
+    } else {
+        "visit_count = visit_daily.visit_count + excluded.visit_count,
+         active_ms = visit_daily.active_ms + excluded.active_ms"
+    };
+    conn.execute(
+        &format!(
+            "INSERT INTO visit_daily (browser, profile, url_key, day_ms, visit_count, active_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(browser, profile, url_key, day_ms) DO UPDATE SET {conflict}"
+        ),
+        rusqlite::params![
+            browser,
+            profile,
+            url_key,
+            day_ms,
+            visit_increment,
+            active_increment_ms,
+        ],
+    )?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_visit_stats(
     conn: &Connection,
@@ -209,11 +250,26 @@ pub fn upsert_visit_stats(
             pinned as i64,
         ],
     )?;
+    upsert_visit_daily(
+        conn,
+        browser,
+        profile,
+        &ukey,
+        crate::time::local_day_start_ms(last_seen_ms),
+        visit_increment,
+        active_increment_ms,
+        false,
+    )?;
     Ok(())
 }
 
 /// Sets (rather than adds) visit counts from a historic source, e.g. a
 /// browser's history database. Used by the history importer.
+///
+/// History databases expose only a total count and the last visit time, not a
+/// per-visit timeline, so the total is attributed to the last-seen day in the
+/// daily rollup. Re-importing the same file takes the maximum instead of
+/// inflating today's numbers.
 #[allow(clippy::too_many_arguments)]
 pub fn seed_visit_stats(
     conn: &Connection,
@@ -226,7 +282,7 @@ pub fn seed_visit_stats(
     first_seen_ms: Option<i64>,
 ) -> Result<()> {
     let ukey = url_key(url);
-    if ukey.is_empty() || visit_count <= 0 {
+    if ukey.is_empty() || visit_count <= 0 || snapshot::should_skip_url(url, &[]) {
         return Ok(());
     }
     let domain = url_util::registrable_domain(url);
@@ -251,6 +307,16 @@ pub fn seed_visit_stats(
             first_seen,
             last_seen,
         ],
+    )?;
+    upsert_visit_daily(
+        conn,
+        browser,
+        profile,
+        &ukey,
+        crate::time::local_day_start_ms(last_seen),
+        visit_count,
+        0,
+        true,
     )?;
     Ok(())
 }
@@ -306,11 +372,12 @@ pub fn touch_pinned_site_full(
         return Ok(());
     }
     let domain = url_util::registrable_domain(url);
-    // Update an existing row first; only pinned sites ever get a row.
+    // Update an existing row first; only live pinned tabs create a row.
     let updated = conn.execute(
         "UPDATE pinned_sites SET
             title = CASE WHEN ?4 <> '' THEN ?4 ELSE title END,
             favicon = COALESCE(?5, favicon),
+            first_pinned_ms = MIN(first_pinned_ms, ?6),
             last_pinned_ms = MAX(last_pinned_ms, ?6),
             pin_count = pin_count
                 + CASE WHEN ?7 = 1 AND currently_pinned = 0 THEN 1 ELSE 0 END,
@@ -335,6 +402,68 @@ pub fn touch_pinned_site_full(
         conn.execute(
             "INSERT INTO pinned_sites (browser, profile, url, url_key, title, favicon, domain, first_pinned_ms, last_pinned_ms, pin_count, currently_pinned, group_name, group_color)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 1, ?10, ?11)",
+            rusqlite::params![
+                browser,
+                profile,
+                url,
+                ukey,
+                title,
+                favicon,
+                domain,
+                at_ms,
+                at_ms,
+                group_name,
+                group_color,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Records a pin observed in imported/recovered history. Imported history is
+/// *not* what is pinned right now, so `currently_pinned` is left untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn record_imported_pin(
+    conn: &Connection,
+    browser: &str,
+    profile: &str,
+    url: &str,
+    title: &str,
+    favicon: Option<&str>,
+    group_name: Option<&str>,
+    group_color: Option<&str>,
+    at_ms: i64,
+) -> Result<()> {
+    let ukey = url_key(url);
+    if ukey.is_empty() {
+        return Ok(());
+    }
+    let domain = url_util::registrable_domain(url);
+    let updated = conn.execute(
+        "UPDATE pinned_sites SET
+            title = CASE WHEN ?4 <> '' THEN ?4 ELSE title END,
+            favicon = COALESCE(?5, favicon),
+            first_pinned_ms = MIN(first_pinned_ms, ?6),
+            last_pinned_ms = MAX(last_pinned_ms, ?6),
+            pin_count = pin_count + 1,
+            group_name = COALESCE(?7, group_name),
+            group_color = COALESCE(?8, group_color)
+         WHERE browser = ?1 AND profile = ?2 AND url_key = ?3",
+        rusqlite::params![
+            browser,
+            profile,
+            ukey,
+            title,
+            favicon,
+            at_ms,
+            group_name,
+            group_color,
+        ],
+    )?;
+    if updated == 0 {
+        conn.execute(
+            "INSERT INTO pinned_sites (browser, profile, url, url_key, title, favicon, domain, first_pinned_ms, last_pinned_ms, pin_count, currently_pinned, group_name, group_color)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 0, ?10, ?11)",
             rusqlite::params![
                 browser,
                 profile,
@@ -468,6 +597,10 @@ pub struct IngestReport {
     pub closed_tabs: Vec<ClosedTabRecord>,
     /// Closed windows derived from the diff (live ingest only).
     pub closed_windows: usize,
+    /// True when this ingest (including a deduped one) was flagged as a
+    /// recovery point. The host needs this to show the mass-close toast even
+    /// when no new snapshot row was written.
+    pub recovery_point: bool,
 }
 
 /// Ingests one browser profile's full state.
@@ -597,18 +730,90 @@ fn touch_pinned_vault(
     profile: &str,
     now: i64,
 ) -> Result<()> {
+    // A URL can be open in several tabs (pinned and unpinned) at once. Fold
+    // them per URL first so one unpinned copy cannot clear the "currently
+    // pinned" state set by another window.
+    let mut by_url: BTreeMap<String, (String, String, Option<String>, bool, Option<String>, Option<String>)> =
+        BTreeMap::new();
     for (_w, t) in filtered.all_tabs() {
+        let key = url_key(&t.url);
+        if key.is_empty() {
+            continue;
+        }
+        let entry = by_url.entry(key).or_insert_with(|| {
+            (
+                t.url.clone(),
+                t.title.clone(),
+                t.favicon.clone(),
+                false,
+                None,
+                None,
+            )
+        });
+        if entry.1.trim().is_empty() && !t.title.trim().is_empty() {
+            entry.1 = t.title.clone();
+        }
+        if entry.2.is_none() {
+            entry.2 = t.favicon.clone();
+        }
+        if t.pinned {
+            let was_pinned = entry.3;
+            entry.3 = true;
+            if !was_pinned {
+                // Prefer the group of the pinned copy over an unpinned one.
+                entry.4 = t.group_name.clone();
+                entry.5 = t.group_color.clone();
+            }
+        } else if entry.4.is_none() {
+            entry.4 = t.group_name.clone();
+            entry.5 = t.group_color.clone();
+        }
+    }
+
+    let mut pinned_keys: Vec<String> = Vec::new();
+    for (key, (url, title, favicon, pinned, group_name, group_color)) in &by_url {
         touch_pinned_site_full(
             tx,
             browser,
             profile,
-            &t.url,
-            &t.title,
-            t.favicon.as_deref(),
-            t.pinned,
-            t.group_name.as_deref(),
-            t.group_color.as_deref(),
+            url,
+            title,
+            favicon.as_deref(),
+            *pinned,
+            group_name.as_deref(),
+            group_color.as_deref(),
             now,
+        )?;
+        if *pinned {
+            pinned_keys.push(key.clone());
+        }
+    }
+
+    // Reconcile the whole profile: a site that disappeared, was unpinned, or
+    // was in a window that closed must no longer claim to be pinned *now*.
+    // Its history row stays forever.
+    if pinned_keys.is_empty() {
+        tx.execute(
+            "UPDATE pinned_sites SET currently_pinned = 0
+             WHERE browser = ?1 AND profile = ?2 AND currently_pinned = 1",
+            rusqlite::params![browser, profile],
+        )?;
+    } else {
+        let placeholders = pinned_keys.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "UPDATE pinned_sites SET currently_pinned = 0
+             WHERE browser = ? AND profile = ? AND currently_pinned = 1
+               AND url_key NOT IN ({placeholders})"
+        );
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(pinned_keys.len() + 2);
+        params.push(Box::new(browser.to_string()));
+        params.push(Box::new(profile.to_string()));
+        for key in &pinned_keys {
+            params.push(Box::new(key.clone()));
+        }
+        tx.execute(
+            &sql,
+            rusqlite::params_from_iter(params.iter().map(|b| b.as_ref())),
         )?;
     }
     Ok(())
@@ -646,6 +851,7 @@ pub fn ingest_full_state(
             outcome: IngestOutcome::Paused,
             closed_tabs: Vec::new(),
             closed_windows: 0,
+            recovery_point: false,
         });
     }
 
@@ -731,6 +937,7 @@ pub fn ingest_full_state(
             outcome: IngestOutcome::Unchanged { snapshot_id: id },
             closed_tabs,
             closed_windows,
+            recovery_point,
         });
     }
 
@@ -794,6 +1001,7 @@ pub fn ingest_full_state(
         },
         closed_tabs,
         closed_windows,
+        recovery_point,
     })
 }
 
@@ -892,9 +1100,76 @@ fn insert_window_and_tab_rows(
 pub struct ImportStats {
     pub items_found: usize,
     pub items_imported: usize,
+    pub pinned_imported: usize,
+}
+
+fn imported_tab_count(
+    conn: &Connection,
+    browser: &str,
+    profile: &str,
+    ukey: &str,
+    closed_ms: i64,
+) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM closed_tab_events
+         WHERE browser = ?1 AND profile = ?2 AND url_key = ?3 AND closed_ms = ?4",
+        rusqlite::params![browser, profile, ukey, closed_ms],
+        |r| r.get(0),
+    )?)
+}
+
+/// How many copies of each `(url_key, closed_ms)` already exist.
+///
+/// Imports may legitimately contain the same URL twice in one closed window
+/// (two identical tabs). Dedupe therefore consumes existing copies one by
+/// one as it walks the file, instead of dropping every duplicate:
+/// 2 existing + 2 in file → both skipped; 0 existing + 2 in file → both
+/// imported; re-importing the file → both skipped again.
+fn existing_import_counts(
+    conn: &Connection,
+    browser: &str,
+    profile: &str,
+    keys: impl Iterator<Item = (String, i64)>,
+) -> Result<BTreeMap<(String, i64), i64>> {
+    let mut counts = BTreeMap::new();
+    for (ukey, closed_ms) in keys {
+        if ukey.is_empty() {
+            continue;
+        }
+        let key = (ukey, closed_ms);
+        if counts.contains_key(&key) {
+            continue;
+        }
+        let n = imported_tab_count(conn, browser, profile, &key.0, key.1)?;
+        if n > 0 {
+            counts.insert(key, n);
+        }
+    }
+    Ok(counts)
+}
+
+fn imported_window_exists(
+    conn: &Connection,
+    browser: &str,
+    profile: &str,
+    window_id: &str,
+    closed_ms: i64,
+) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM closed_window_events
+             WHERE browser = ?1 AND profile = ?2 AND window_id = ?3 AND closed_ms = ?4
+             LIMIT 1",
+            rusqlite::params![browser, profile, window_id, closed_ms],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Imports recovered tabs as closed-tab events, tagged by their source.
+///
+/// Re-importing the same file is idempotent: a row with the same browser,
+/// profile, URL key and close time is skipped instead of duplicated.
 pub fn import_recovered_tabs(
     db: &Db,
     batch_id: i64,
@@ -910,7 +1185,24 @@ pub fn import_recovered_tabs(
     };
     let now = now_ms();
     let tx = db.conn().unchecked_transaction()?;
+    let mut skip_existing = existing_import_counts(
+        &tx,
+        browser,
+        profile,
+        tabs.iter().map(|(tab, closed_ms)| (url_key(&tab.url), closed_ms.unwrap_or(now))),
+    )?;
     for (tab, closed_ms) in tabs {
+        let closed = closed_ms.unwrap_or(now);
+        let ukey = url_key(&tab.url);
+        if ukey.is_empty() || snapshot::should_skip_url(&tab.url, &[]) {
+            continue;
+        }
+        if let Some(remaining) = skip_existing.get_mut(&(ukey.clone(), closed)) {
+            if *remaining > 0 {
+                *remaining -= 1;
+                continue;
+            }
+        }
         let rec = ClosedTabRecord {
             browser: browser.to_string(),
             profile: profile.to_string(),
@@ -923,7 +1215,7 @@ pub fn import_recovered_tabs(
             group_name: tab.group_name.clone(),
             group_color: tab.group_color.clone(),
             opened_ms: tab.opened_ms,
-            closed_ms: closed_ms.unwrap_or(now),
+            closed_ms: closed,
             last_active_ms: tab.last_active_ms,
             active_ms: tab.active_ms,
             visit_count: tab.visit_count.max(1),
@@ -932,19 +1224,24 @@ pub fn import_recovered_tabs(
             confidence: tab.confidence,
         };
         insert_closed_tab_event(&tx, &rec, None, Some(batch_id))?;
-        touch_pinned_site_full(
-            &tx,
-            browser,
-            profile,
-            &tab.url,
-            &tab.title,
-            tab.favicon.as_deref(),
-            tab.pinned,
-            tab.group_name.as_deref(),
-            tab.group_color.as_deref(),
-            closed_ms.unwrap_or(now),
-        )?;
+        if tab.pinned {
+            // Imported history is not what is pinned *now*.
+            record_imported_pin(
+                &tx,
+                browser,
+                profile,
+                &tab.url,
+                &tab.title,
+                tab.favicon.as_deref(),
+                tab.group_name.as_deref(),
+                tab.group_color.as_deref(),
+                closed,
+            )?;
+        }
         stats.items_imported += 1;
+        if tab.pinned {
+            stats.pinned_imported += 1;
+        }
     }
     tx.execute(
         "UPDATE import_batches SET items_found = items_found + ?1, items_imported = items_imported + ?2 WHERE id = ?3",
@@ -955,6 +1252,9 @@ pub fn import_recovered_tabs(
 }
 
 /// Imports a recovered window as a closed_window_events row plus its tabs.
+///
+/// The returned counts are the *actual* rows added, so callers can report an
+/// accurate "N imported" total when a file is imported twice.
 #[allow(clippy::too_many_arguments)]
 pub fn import_recovered_window(
     db: &Db,
@@ -965,14 +1265,53 @@ pub fn import_recovered_window(
     closed_ms: Option<i64>,
     tabs: &[TabRecord],
     source: &str,
-) -> Result<i64> {
+) -> Result<ImportStats> {
+    let mut stats = ImportStats {
+        items_found: tabs.len(),
+        ..Default::default()
+    };
     let now = now_ms();
     let closed = closed_ms.unwrap_or(now);
-    let tab_count = tabs.len() as i64;
-    let pinned = tabs.iter().filter(|t| t.pinned).count() as i64;
+    if imported_window_exists(&db.conn(), browser, profile, window_id, closed)?.is_some() {
+        db.conn().execute(
+            "UPDATE import_batches SET items_found = items_found + ?1 WHERE id = ?2",
+            rusqlite::params![tabs.len() as i64, batch_id],
+        )?;
+        return Ok(stats);
+    }
     let tx = db.conn().unchecked_transaction()?;
-    let event_id = insert_window_event(&tx, browser, profile, window_id, closed, tab_count, pinned, None, source, Some(batch_id))?;
+    let mut skip_existing = existing_import_counts(
+        &tx,
+        browser,
+        profile,
+        tabs.iter().map(|tab| (url_key(&tab.url), closed)),
+    )?;
+    let mut to_import: Vec<&TabRecord> = Vec::new();
     for tab in tabs {
+        let ukey = url_key(&tab.url);
+        if ukey.is_empty() || snapshot::should_skip_url(&tab.url, &[]) {
+            continue;
+        }
+        if let Some(remaining) = skip_existing.get_mut(&(ukey, closed)) {
+            if *remaining > 0 {
+                *remaining -= 1;
+                continue;
+            }
+        }
+        to_import.push(tab);
+    }
+    if to_import.is_empty() {
+        tx.execute(
+            "UPDATE import_batches SET items_found = items_found + ?1 WHERE id = ?2",
+            rusqlite::params![tabs.len() as i64, batch_id],
+        )?;
+        tx.commit()?;
+        return Ok(stats);
+    }
+    let tab_count = to_import.len() as i64;
+    let pinned = to_import.iter().filter(|t| t.pinned).count() as i64;
+    let event_id = insert_window_event(&tx, browser, profile, window_id, closed, tab_count, pinned, None, source, Some(batch_id))?;
+    for tab in to_import {
         let rec = ClosedTabRecord {
             browser: browser.to_string(),
             profile: profile.to_string(),
@@ -994,25 +1333,30 @@ pub fn import_recovered_window(
             confidence: tab.confidence,
         };
         insert_closed_tab_event(&tx, &rec, Some(event_id), Some(batch_id))?;
-        touch_pinned_site_full(
-            &tx,
-            browser,
-            profile,
-            &tab.url,
-            &tab.title,
-            tab.favicon.as_deref(),
-            tab.pinned,
-            tab.group_name.as_deref(),
-            tab.group_color.as_deref(),
-            closed,
-        )?;
+        if tab.pinned {
+            record_imported_pin(
+                &tx,
+                browser,
+                profile,
+                &tab.url,
+                &tab.title,
+                tab.favicon.as_deref(),
+                tab.group_name.as_deref(),
+                tab.group_color.as_deref(),
+                closed,
+            )?;
+        }
+        stats.items_imported += 1;
+        if tab.pinned {
+            stats.pinned_imported += 1;
+        }
     }
     tx.execute(
         "UPDATE import_batches SET items_found = items_found + ?1, items_imported = items_imported + ?2 WHERE id = ?3",
-        rusqlite::params![tabs.len() as i64, tabs.len() as i64, batch_id],
+        rusqlite::params![tabs.len() as i64, stats.items_imported as i64, batch_id],
     )?;
     tx.commit()?;
-    Ok(event_id)
+    Ok(stats)
 }
 
 /// Creates a fresh import batch row.
@@ -1052,12 +1396,74 @@ pub fn finish_import_batch(db: &Db, batch_id: i64, error: Option<&str>) -> Resul
     Ok(())
 }
 
+/// Exact number of rows currently linked to an import batch.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportBatchCounts {
+    pub tabs: i64,
+    pub windows: i64,
+}
+
+fn batch_row_counts(conn: &Connection, batch_id: i64) -> Result<ImportBatchCounts> {
+    let tabs: i64 = conn.query_row(
+        "SELECT count(*) FROM closed_tab_events WHERE source_batch_id = ?1",
+        [batch_id],
+        |r| r.get(0),
+    )?;
+    let windows: i64 = conn.query_row(
+        "SELECT count(*) FROM closed_window_events WHERE source_batch_id = ?1",
+        [batch_id],
+        |r| r.get(0),
+    )?;
+    Ok(ImportBatchCounts { tabs, windows })
+}
+
+/// What an undo removed (and what the confirmation can promise to remove).
+pub fn import_batch_counts(db: &Db, batch_id: i64) -> Result<ImportBatchCounts> {
+    batch_row_counts(db.conn(), batch_id)
+}
+
+/// Undoes one import batch: removes exactly the closed-tab and closed-window
+/// rows linked to it (never live captures or other batches) and marks the
+/// batch `undone`. Once removed, re-importing the same file works again.
+pub fn undo_import_batch(db: &Db, batch_id: i64) -> Result<ImportBatchCounts> {
+    let tx = db.conn().unchecked_transaction()?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM import_batches WHERE id = ?1)",
+        [batch_id],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Err(crate::error::Error::NotFound(format!(
+            "import batch {batch_id} was not found"
+        )));
+    }
+    let counts = batch_row_counts(&tx, batch_id)?;
+    tx.execute(
+        "DELETE FROM closed_tab_events WHERE source_batch_id = ?1",
+        [batch_id],
+    )?;
+    tx.execute(
+        "DELETE FROM closed_window_events WHERE source_batch_id = ?1",
+        [batch_id],
+    )?;
+    tx.execute(
+        "UPDATE import_batches
+         SET status = 'undone', finished_ms = COALESCE(finished_ms, ?1), error = NULL
+         WHERE id = ?2",
+        rusqlite::params![now_ms(), batch_id],
+    )?;
+    tx.commit()?;
+    Ok(counts)
+}
+
 // ---------------------------------------------------------------------------
 // First-run import from the extension (sessions + history seed)
 // ---------------------------------------------------------------------------
 
 /// An entry reported by the browser's sessions API (recently closed tab).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportSessionEntry {
     pub url: String,
     #[serde(default)]
@@ -1066,14 +1472,15 @@ pub struct ImportSessionEntry {
     pub pinned: bool,
     #[serde(default)]
     pub favicon: Option<String>,
-    /// Seconds since the Unix epoch as reported by the browser; we normalise
-    /// to milliseconds here.
+    /// Milliseconds since the Unix epoch. The extension converts the browser's
+    /// seconds-based `lastModified` before sending it.
     #[serde(default)]
     pub last_active_ms: Option<i64>,
 }
 
 /// One aggregated visit entry reported by the extension's history seeding.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportHistoryEntry {
     pub url: String,
     #[serde(default)]
@@ -1096,74 +1503,116 @@ pub fn import_session_entries(
     profile: &str,
     entries: &[ImportSessionEntry],
 ) -> Result<ImportStats> {
-    let mut stats = ImportStats::default();
-    let now = now_ms();
-    let tx = db.conn().unchecked_transaction()?;
-    for entry in entries {
-        stats.items_found += 1;
-        let key = url_key(&entry.url);
-        if key.is_empty() {
-            continue;
-        }
-        let closed = entry.last_active_ms.unwrap_or(now);
-        let tab = TabRecord {
-            url: entry.url.clone(),
-            title: entry.title.clone(),
-            favicon: entry.favicon.clone(),
-            pinned: entry.pinned,
-            tab_index: 0,
-            window_id: String::new(),
-            group_name: None,
-            group_color: None,
-            browser: browser_name.to_string(),
-            profile: profile.to_string(),
-            opened_ms: None,
-            closed_ms: Some(closed),
-            last_active_ms: Some(closed),
-            active_ms: 0,
-            visit_count: 1,
-            part_of_closed_window: false,
-            incognito: false,
-            source: crate::model::Source::Import,
-            confidence: crate::model::Confidence::High,
-            browser_tab_id: None,
-        };
-        let rec = ClosedTabRecord {
-            browser: browser_name.to_string(),
-            profile: profile.to_string(),
-            url: tab.url.clone(),
-            title: tab.title.clone(),
-            favicon: tab.favicon.clone(),
-            pinned: tab.pinned,
-            tab_index: 0,
-            window_id: String::new(),
-            group_name: None,
-            group_color: None,
-            opened_ms: None,
-            closed_ms: closed,
-            last_active_ms: Some(closed),
-            active_ms: 0,
-            visit_count: 1,
-            part_of_closed_window: false,
-            source: tab.source,
-            confidence: tab.confidence,
-        };
-        insert_closed_tab_event(&tx, &rec, None, None)?;
-        touch_pinned_site(
+    let batch_id = begin_import_batch(
+        db,
+        "browser_sessions",
+        None,
+        Some(browser_name),
+        Some(profile),
+    )?;
+    let outcome = (|| -> Result<ImportStats> {
+        let mut stats = ImportStats::default();
+        let now = now_ms();
+        let tx = db.conn().unchecked_transaction()?;
+        let mut skip_existing = existing_import_counts(
             &tx,
             browser_name,
             profile,
-            &tab.url,
-            &tab.title,
-            tab.favicon.as_deref(),
-            tab.pinned,
-            None,
-            closed,
+            entries.iter().map(|entry| {
+                (url_key(&entry.url), entry.last_active_ms.unwrap_or(now))
+            }),
         )?;
-        stats.items_imported += 1;
+        for entry in entries {
+            stats.items_found += 1;
+            let key = url_key(&entry.url);
+            if key.is_empty() || snapshot::should_skip_url(&entry.url, &[]) {
+                continue;
+            }
+            let closed = entry.last_active_ms.unwrap_or(now);
+            if let Some(remaining) = skip_existing.get_mut(&(key.clone(), closed)) {
+                if *remaining > 0 {
+                    *remaining -= 1;
+                    continue;
+                }
+            }
+            let tab = TabRecord {
+                url: entry.url.clone(),
+                title: entry.title.clone(),
+                favicon: entry.favicon.clone(),
+                pinned: entry.pinned,
+                tab_index: 0,
+                window_id: String::new(),
+                group_name: None,
+                group_color: None,
+                browser: browser_name.to_string(),
+                profile: profile.to_string(),
+                opened_ms: None,
+                closed_ms: Some(closed),
+                last_active_ms: Some(closed),
+                active_ms: 0,
+                visit_count: 1,
+                part_of_closed_window: false,
+                incognito: false,
+                source: crate::model::Source::Import,
+                confidence: crate::model::Confidence::High,
+                browser_tab_id: None,
+            };
+            let rec = ClosedTabRecord {
+                browser: browser_name.to_string(),
+                profile: profile.to_string(),
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                favicon: tab.favicon.clone(),
+                pinned: tab.pinned,
+                tab_index: 0,
+                window_id: String::new(),
+                group_name: None,
+                group_color: None,
+                opened_ms: None,
+                closed_ms: closed,
+                last_active_ms: Some(closed),
+                active_ms: 0,
+                visit_count: 1,
+                part_of_closed_window: false,
+                source: tab.source,
+                confidence: tab.confidence,
+            };
+            insert_closed_tab_event(&tx, &rec, None, Some(batch_id))?;
+            if tab.pinned {
+                record_imported_pin(
+                    &tx,
+                    browser_name,
+                    profile,
+                    &tab.url,
+                    &tab.title,
+                    tab.favicon.as_deref(),
+                    None,
+                    None,
+                    closed,
+                )?;
+            }
+            stats.items_imported += 1;
+            if tab.pinned {
+                stats.pinned_imported += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(stats)
+    })();
+    match outcome {
+        Ok(stats) => {
+            db.conn().execute(
+                "UPDATE import_batches SET items_found = ?1, items_imported = ?2 WHERE id = ?3",
+                rusqlite::params![stats.items_found as i64, stats.items_imported as i64, batch_id],
+            )?;
+            finish_import_batch(db, batch_id, None)?;
+            Ok(stats)
+        }
+        Err(e) => {
+            let _ = finish_import_batch(db, batch_id, Some(&e.to_string()));
+            Err(e)
+        }
     }
-    tx.commit()?;
-    Ok(stats)
 }
 
 /// Seeds `visit_stats` and the search index with aggregated counts from the
@@ -1179,7 +1628,7 @@ pub fn import_history_entries(
     let tx = db.conn().unchecked_transaction()?;
     for entry in entries {
         stats.items_found += 1;
-        if entry.visit_count <= 0 {
+        if entry.visit_count <= 0 || snapshot::should_skip_url(&entry.url, &[]) {
             continue;
         }
         seed_visit_stats(
@@ -1300,6 +1749,31 @@ pub fn apply_retention(db: &Db, now: i64) -> Result<BTreeMap<String, usize>> {
         removed.insert("visit_stats".to_string(), doomed.len());
     }
 
+    // Rollups are only needed for the period views (today / week / month) and
+    // as a bounded history. Drop buckets for deleted sites and expired days so
+    // the table cannot grow forever.
+    let rollup_cutoff = now - 400 * 86_400_000;
+    let tx = db.conn().unchecked_transaction()?;
+    let removed_rollups = tx.execute(
+        "DELETE FROM visit_daily WHERE day_ms < ?1",
+        [rollup_cutoff],
+    )?;
+    let orphaned = tx.execute(
+        "DELETE FROM visit_daily
+         WHERE NOT EXISTS (
+             SELECT 1 FROM visit_stats s
+             WHERE s.browser = visit_daily.browser
+               AND s.profile = visit_daily.profile
+               AND s.url_key = visit_daily.url_key
+         )",
+        [],
+    )?;
+    tx.commit()?;
+    let rollup_rows = removed_rollups + orphaned;
+    if rollup_rows > 0 {
+        removed.insert("visit_daily".to_string(), rollup_rows);
+    }
+
     Ok(removed)
 }
 
@@ -1359,29 +1833,65 @@ pub fn enqueue_restore_request(
     Ok(db.conn().last_insert_rowid())
 }
 
+/// How long the extension has to acknowledge a picked-up restore job before
+/// the host offers it again.
+const RESTORE_LEASE_MS: i64 = 120_000;
+/// A job that is picked up but never acknowledged is retried this many times
+/// before it is marked failed.
+const RESTORE_MAX_ATTEMPTS: i64 = 3;
+
 /// Lists pending restore jobs (used by the host when the extension polls).
+///
+/// Jobs the extension picked up but never acknowledged (service worker killed,
+/// browser crashed) are reclaimed after [`RESTORE_LEASE_MS`], up to
+/// `RESTORE_MAX_ATTEMPTS` tries. A job that exhausted its attempts is marked
+/// `failed` so the UI can stop waiting for it.
 pub fn drain_restore_requests(db: &Db, limit: u32) -> Result<Vec<(i64, String, String)>> {
-    let mut stmt = db.conn().prepare(
-        "SELECT id, action, payload FROM restore_requests
-         WHERE status = 'pending' ORDER BY id ASC LIMIT ?1",
+    let tx = db.conn().unchecked_transaction()?;
+    let now = now_ms();
+    let stale_before = now - RESTORE_LEASE_MS;
+
+    tx.execute(
+        "UPDATE restore_requests
+         SET status = 'failed', done_ms = ?1,
+             error = COALESCE(error, 'browser did not confirm the restore after 3 attempts')
+         WHERE status = 'sent' AND sent_ms IS NOT NULL AND sent_ms < ?2
+           AND attempts >= ?3",
+        rusqlite::params![now, stale_before, RESTORE_MAX_ATTEMPTS],
     )?;
-    let rows = stmt
-        .query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    tx.execute(
+        "UPDATE restore_requests
+         SET status = 'pending', sent_ms = NULL
+         WHERE status = 'sent' AND sent_ms IS NOT NULL AND sent_ms < ?1
+           AND attempts < ?2",
+        rusqlite::params![stale_before, RESTORE_MAX_ATTEMPTS],
+    )?;
+
+    let rows = {
+        let mut stmt = tx.prepare(
+            "SELECT id, action, payload FROM restore_requests
+             WHERE status = 'pending' ORDER BY id ASC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
     if !rows.is_empty() {
-        let now = now_ms();
         let placeholders = rows.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
-            "UPDATE restore_requests SET status = 'sent', sent_ms = ?1 WHERE id IN ({placeholders})"
+            "UPDATE restore_requests
+             SET status = 'sent', sent_ms = ?1, attempts = attempts + 1
+             WHERE id IN ({placeholders})"
         );
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(rows.len() + 1);
         params.push(Box::new(now));
         for (id, _, _) in &rows {
             params.push(Box::new(*id));
         }
-        db.conn()
-            .execute(&sql, rusqlite::params_from_iter(params.iter().map(|b| b.as_ref())))?;
+        tx.execute(&sql, rusqlite::params_from_iter(params.iter().map(|b| b.as_ref())))?;
     }
+    tx.commit()?;
     Ok(rows)
 }
 
@@ -1422,9 +1932,29 @@ pub fn recent_restore_requests(
     Ok(rows)
 }
 
-/// Backup helper: checkpoint the WAL then copy the database file.
+/// Backup helper: checkpoint the WAL, then copy the database file.
+///
+/// A backup must be a single self-contained file. `wal_checkpoint(TRUNCATE)`
+/// reports `busy > 0` when another connection still has a read snapshot open;
+/// in that case the main file alone is not the whole database, so retry briefly
+/// and refuse rather than writing a silently inconsistent backup.
 pub fn backup_database(db: &Db, dest: &Path) -> Result<std::path::PathBuf> {
-    db.checkpoint()?;
+    let mut checkpointed = false;
+    for attempt in 0..5 {
+        let busy: i64 = db
+            .conn()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy == 0 {
+            checkpointed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+    }
+    if !checkpointed {
+        return Err(crate::error::Error::Other(
+            "the vault is busy with another reader, so a consistent single-file backup could not be made. Close browsers using TabVault and try again.".into(),
+        ));
+    }
     let source_path = db.conn().path().map(std::path::PathBuf::from).ok_or_else(|| {
         crate::error::Error::Other("database is not attached to a file".into())
     })?;

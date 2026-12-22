@@ -31,6 +31,22 @@ fn vault_dir(db_path: &Path) -> Result<PathBuf> {
         .ok_or_else(|| Error::Other("database path has no parent directory".into()))
 }
 
+fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut name = db_path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Removes stale `-wal` / `-shm` files after the main database file has been
+/// replaced. Leaving a WAL from the *other* format next to the swapped file
+/// can confuse SQLite (its salts no longer match), so the swap is not complete
+/// until the old sidecars are gone.
+fn remove_sidecars(db_path: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(sidecar_path(db_path, suffix));
+    }
+}
+
 /// True when the vault is currently encrypted (a DPAPI key exists next to it).
 pub fn is_encrypted(db_path: &Path) -> bool {
     vault_dir(db_path)
@@ -80,9 +96,12 @@ pub fn enable_encryption(db_path: &Path) -> Result<()> {
     let staging = dir.join(format!(".vault-encrypt-{}.db", now_ms()));
     let backup_dir = dir.join("backups");
 
-    // 1. Drain and snapshot row counts for later verification.
+    // 1. Drain the WAL and snapshot row counts for later verification.
+    //    Without this, pages still in `<db>-wal` would not be included in the
+    //    export and the new encrypted vault could silently lose recent writes.
     let plain_snapshot = {
         let conn = Connection::open(db_path)?;
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         let (_, counts) = integrity_and_counts(&conn)?;
         counts
     };
@@ -124,7 +143,10 @@ pub fn enable_encryption(db_path: &Path) -> Result<()> {
                 "the encrypted twin's row counts differ from the original; refusing to continue".into(),
             ));
         }
+        // Make the twin self-contained before it is copied as the backup.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
+    remove_sidecars(&staging);
 
     // 4. Encrypted backup of the twin (insurance before any destructive step).
     std::fs::create_dir_all(&backup_dir).map_err(|e| Error::io(backup_dir.display(), e))?;
@@ -151,13 +173,16 @@ pub fn enable_encryption(db_path: &Path) -> Result<()> {
         // and key.dpapi IS intact, so rename failure can still recover by just
         // copying the twin over.
         let _ = std::fs::copy(&staging, db_path);
+        remove_sidecars(db_path);
         let _ = std::fs::remove_file(&staging);
         return Err(Error::Other(format!(
             "could not finalize the vault swap, but the encrypted data and key are intact: {e}"
         )));
     }
 
-    // 7. Reopen encrypted, set the flag, drain the WAL.
+    // 7. Drop the plaintext WAL/SHM left behind by the old file, then reopen
+    //    encrypted, set the flag and drain the WAL.
+    remove_sidecars(db_path);
     {
         let conn = open_vault(db_path)?;
         let mut settings = conn.settings();
@@ -180,6 +205,7 @@ pub fn disable_encryption(db_path: &Path) -> Result<()> {
     // 1. Verify the encrypted vault and snapshot row counts.
     let enc_snapshot = {
         let conn = open_vault(db_path)?;
+        conn.checkpoint()?;
         let (check, counts) = integrity_and_counts(conn.conn())?;
         if check.iter().any(|row| row != "ok") {
             return Err(Error::Other(format!(
@@ -234,7 +260,9 @@ pub fn disable_encryption(db_path: &Path) -> Result<()> {
                 "the decrypted twin's row counts differ; refusing to continue".into(),
             ));
         }
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
+    remove_sidecars(&staging);
 
     // 4. Swap. If the file is in use, bail out before touching the key.
     if let Err(e) = std::fs::remove_file(db_path) {
@@ -245,14 +273,20 @@ pub fn disable_encryption(db_path: &Path) -> Result<()> {
     }
     if let Err(e) = std::fs::rename(&staging, db_path) {
         let _ = std::fs::copy(&staging, db_path);
+        remove_sidecars(db_path);
+        // The file is now plaintext; a leftover key would make open_vault
+        // treat it as encrypted on the next launch.
+        let _ = std::fs::remove_file(&key_path);
         let _ = std::fs::remove_file(&staging);
         return Err(Error::Other(format!(
-            "could not finalize the swap, but your data is intact at {}: {e}",
-            staging.display()
+            "could not finalize the swap, but your data was copied to {}: {e}",
+            db_path.display()
         )));
     }
 
-    // 5. Drop the key only after the plaintext vault is verified and in place.
+    // 5. Drop the old encrypted WAL/SHM and key only after the plaintext vault
+    //    is verified and in place.
+    remove_sidecars(db_path);
     let _ = std::fs::remove_file(&key_path);
 
     {

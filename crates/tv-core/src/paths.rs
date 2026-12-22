@@ -51,12 +51,44 @@ fn roaming_app_data() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default\AppData\Roaming"))
 }
 
+/// Does `path` look like a Chromium profile folder rather than a cache or
+/// component directory? Used for both the usual `User Data/<Profile>` layout
+/// and Opera, whose "User Data" folder is the profile itself.
+fn has_profile_markers(path: &Path) -> bool {
+    const PROFILE_MARKERS: &[&str] = &[
+        "Sessions",
+        "Sessions_Encrypted",
+        "History",
+        "Preferences",
+        "Bookmarks",
+        "Tabs_",
+        "Session_",
+        "Extensions",
+        "Sync Data",
+    ];
+    PROFILE_MARKERS.iter().any(|m| path.join(m).exists())
+}
+
 /// Detects every Chromium-family browser profile on this machine.
 pub fn detect_chromium_profiles() -> Vec<DetectedProfile> {
     let mut out = Vec::new();
     for &(browser, relative) in CHROMIUM_ROOTS {
         let root = local_app_data().join(relative);
         if !root.is_dir() {
+            continue;
+        }
+        // Opera's "Opera Stable" folder is already the profile; other
+        // browsers have a user-data root that contains profile subfolders.
+        if browser == "opera" {
+            if has_profile_markers(&root) {
+                out.push(DetectedProfile {
+                    browser: browser.to_string(),
+                    profile_dir: "Opera Stable".to_string(),
+                    display_name: Some("Opera".to_string()),
+                    path: root.clone(),
+                    user_data_root: root.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| root.clone()),
+                });
+            }
             continue;
         }
         // Directory names that are never real profiles.
@@ -84,18 +116,7 @@ pub fn detect_chromium_profiles() -> Vec<DetectedProfile> {
             }
             // A profile folder must contain session/history-ish artifacts;
             // otherwise it is a component folder (e.g. "GrShaderCache").
-            const PROFILE_MARKERS: &[&str] = &[
-                "Sessions",
-                "History",
-                "Preferences",
-                "Bookmarks",
-                "Tabs_",
-                "Session_",
-                "Extensions",
-                "Sync Data",
-            ];
-            let is_profile = PROFILE_MARKERS.iter().any(|m| path.join(m).exists());
-            if !is_profile {
+            if !has_profile_markers(&path) {
                 continue;
             }
             out.push(DetectedProfile {

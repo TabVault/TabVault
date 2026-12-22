@@ -108,7 +108,7 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                             <span>{kindLabel(file.kind)}</span>
                             <span>{fmtBytes(file.sizeBytes)}</span>
                             {file.modifiedMs && <span>{fmtDateTime(file.modifiedMs)}</span>}
-                            {file.encrypted && <span className="badge low">encrypted (v20) — unreadable</span>}
+                            {file.encrypted && <span className="badge low" title="Chrome/Edge's App-Bound Encryption (v20) cannot be read outside the browser. Import the cleartext Sessions/ mirror instead.">App-Bound encrypted — pick Sessions/ mirror</span>}
                           </div>
                         </div>
                         <button
@@ -172,7 +172,7 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                       </span>
                     )}
                   </div>
-                  <span className="badge source">done</span>
+                  <span className="badge source">{outcome.itemsImported === 0 ? 'already imported' : 'done'}</span>
                 </div>
               ))}
               <p className="muted" style={{ marginBottom: 0 }}>Imported tabs appear in <b>Recently Closed</b> with a source badge.

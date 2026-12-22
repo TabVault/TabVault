@@ -76,7 +76,7 @@ export interface ImportSessionEntry {
   title: string;
   pinned: boolean;
   favicon: string | null;
-  /** Seconds since the Unix epoch, as returned by browser.sessions. */
+  /** Milliseconds since the Unix epoch (browser.sessions returns seconds; options converts). */
   lastActiveMs: number | null;
 }
 
@@ -131,7 +131,7 @@ export interface RestorePayload {
 
 export type HostMessage =
   | {
-      type: 'hello_ack';
+      type: 'helloAck';
       appVersion: string;
       capabilities: string[];
     }
@@ -148,7 +148,7 @@ export type HostMessage =
       settings?: LiveAppSettings;
     }
   | {
-      type: 'ack_settings';
+      type: 'ackSettings';
       settings: LiveAppSettings;
     }
   | {
@@ -158,6 +158,6 @@ export type HostMessage =
       tag: string;
     }
   | { type: 'pong'; appVersion: string }
-  | { type: 'host_error'; code: string; message: string };
+  | { type: 'hostError'; code: string; message: string };
 
 

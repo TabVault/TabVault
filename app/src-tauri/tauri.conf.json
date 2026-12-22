@@ -6,7 +6,7 @@
   "build": {
     "frontendDist": "../dist",
     "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && cargo build --release -p tabvault-host --manifest-path ../Cargo.toml",
     "devUrl": "http://localhost:1420"
   },
   "app": {

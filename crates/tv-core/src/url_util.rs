@@ -44,15 +44,53 @@ const MULTI_LABEL_SUFFIXES: &[&str] = &[
     "co.com", "uk.com", "us.com", "eu.com", "gb.com", "gb.net", "uk.net",
 ];
 
-/// Extracts the scheme+host+port origin of a URL, lowercased.
+/// Extracts the scheme + host + explicit non-default port of a URL, lowercased.
 ///
 /// Returns an empty string for URLs we cannot interpret (about:, chrome://,
 /// data:, javascript:) — callers treat that as "no origin".
 pub fn origin_of(url: &str) -> String {
-    match parse_host(url) {
-        Some((scheme, host)) if !scheme.is_empty() => format!("{scheme}://{host}"),
-        Some((_, host)) => host,
-        None => String::new(),
+    let trimmed = url.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return host_of(trimmed);
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(
+        scheme.as_str(),
+        "http" | "https" | "ftp" | "ws" | "wss" | "file"
+    ) {
+        return String::new();
+    }
+    let host = host_of(trimmed);
+    if host.is_empty() {
+        return String::new();
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let mut authority = &rest[..authority_end];
+    if let Some((_, after)) = authority.rsplit_once('@') {
+        authority = after;
+    }
+    let port = if let Some(stripped) = authority.strip_prefix('[') {
+        stripped
+            .split_once(']')
+            .and_then(|(_, after)| after.strip_prefix(':'))
+    } else {
+        authority.rsplit_once(':').map(|(_, p)| p)
+    }
+    .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    let default_port = match scheme.as_str() {
+        "http" | "ws" => "80",
+        "https" | "wss" => "443",
+        "ftp" => "21",
+        _ => "",
+    };
+    let host_display = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    match port {
+        Some(p) if p != default_port => format!("{scheme}://{host_display}:{p}"),
+        _ => format!("{scheme}://{host_display}"),
     }
 }
 
@@ -270,6 +308,9 @@ mod tests {
     fn hosts_and_origins() {
         assert_eq!(host_of("https://www.Example.COM:8443/a/b"), "www.example.com");
         assert_eq!(origin_of("https://user:pw@Example.com/x"), "https://example.com");
+        assert_eq!(origin_of("http://localhost:3000/x"), "http://localhost:3000");
+        assert_eq!(origin_of("https://example.com:443/x"), "https://example.com");
+        assert_eq!(origin_of("http://[2001:db8::1]:8080/x"), "http://[2001:db8::1]:8080");
         assert_eq!(host_of("http://[2001:db8::1]:8080/x"), "2001:db8::1");
         assert_eq!(host_of("about:blank"), "");
         assert_eq!(host_of("chrome://settings"), "");

@@ -1,8 +1,9 @@
 // Most Used: your top sites by visits and active time, across windows.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, type SiteStatRow } from '../api';
+import { api, type DayActivity, type SiteStatRow } from '../api';
 import { Favicon, fmtMs } from './Shared';
+import ActivityChart from './ActivityChart';
 
 type Window = 'day' | 'week' | 'month' | 'all';
 type Metric = 'count' | 'active';
@@ -14,24 +15,45 @@ const WINDOWS: { key: Window; label: string }[] = [
   { key: 'all', label: 'All time' },
 ];
 
-export default function MostUsed() {
+export default function MostUsed({ notify }: { notify: (msg: string) => void }) {
   const [sites, setSites] = useState<SiteStatRow[]>([]);
   const [window, setWindow] = useState<Window>('week');
   const [metric, setMetric] = useState<Metric>('count');
   const [loading, setLoading] = useState(true);
+  const [activity, setActivity] = useState<DayActivity[]>([]);
+  const [activityLoading, setActivityLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       setSites(await api.topSites(window, metric, 40));
+    } catch (e) {
+      notify(`Could not load statistics: ${String(e)}`);
+      setSites([]);
     } finally {
       setLoading(false);
     }
-  }, [window, metric]);
+  }, [window, metric, notify]);
+
+  const loadActivity = useCallback(async () => {
+    setActivityLoading(true);
+    try {
+      setActivity(await api.activityByDay(30));
+    } catch (e) {
+      notify(`Could not load the activity chart: ${String(e)}`);
+      setActivity([]);
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [notify]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    void loadActivity();
+  }, [loadActivity]);
 
   const max = useMemo(
     () => sites.reduce((acc, s) => Math.max(acc, metric === 'count' ? s.visitCount : s.activeMs), 1),
@@ -43,7 +65,7 @@ export default function MostUsed() {
       <div className="screen-header" style={{ justifyContent: 'space-between' }}>
         <div>
           <h1>Most Used</h1>
-          <div className="screen-sub">where your attention actually goes — seeded from history, kept forever</div>
+          <div className="screen-sub">top sites for the selected period — visits come from daily rollups; active time is counted when a tab closes</div>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           {WINDOWS.map((w) => (
@@ -56,6 +78,13 @@ export default function MostUsed() {
           <button className={`chip ${metric === 'active' ? 'active' : ''}`} onClick={() => setMetric('active')}>Active time</button>
         </div>
       </div>
+
+      <ActivityChart
+        data={activity}
+        metric={metric}
+        onMetricChange={setMetric}
+        loading={activityLoading}
+      />
 
       {sites.length === 0 && !loading ? (
         <div className="empty">
@@ -86,6 +115,17 @@ export default function MostUsed() {
                   </div>
                   <div className="muted" style={{ fontSize: 11 }}>{metric === 'count' ? 'visits' : 'active'}</div>
                 </div>
+                <button
+                  className="btn small"
+                  title="Open this URL in your default browser"
+                  onClick={() =>
+                    void api.openUrl(site.url)
+                      .then(() => notify('Opened in your browser.'))
+                      .catch((e) => notify(`Could not open URL: ${String(e)}`))
+                  }
+                >
+                  Open
+                </button>
               </div>
             );
           })}

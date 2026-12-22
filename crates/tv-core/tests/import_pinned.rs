@@ -165,7 +165,8 @@ fn pinned_session_file_survives_import_to_vault() {
         .unwrap();
     assert_eq!(pinned_event, 1);
 
-    // 3. The pinned vault knows it is currently pinned (the lost-pins restore path).
+    // 3. The pinned vault remembers the pin for history. Imported/recovered
+    //    tabs are not what is pinned *right now*, so currently_pinned is 0.
     let (currently_pinned, pin_count): (i64, i64) = db
         .conn()
         .query_row(
@@ -174,7 +175,7 @@ fn pinned_session_file_survives_import_to_vault() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(currently_pinned, 1);
+    assert_eq!(currently_pinned, 0);
     assert_eq!(pin_count, 1);
 
     let _ = std::fs::remove_dir_all(vault_path.parent().unwrap());
@@ -253,7 +254,95 @@ fn pinned_tab_restore_file_survives_import_to_vault() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(currently_pinned, 1);
+    assert_eq!(currently_pinned, 0);
+
+    let _ = std::fs::remove_dir_all(vault_path.parent().unwrap());
+}
+
+#[test]
+fn reimporting_the_same_window_is_idempotent() {
+    let vault_path = scratch_vault("reimport-window");
+    let db = open_vault(&vault_path).unwrap();
+    let closed = 1_760_000_000_000i64;
+    let tabs: Vec<TabRecord> = vec![
+        TabRecord {
+            url: "https://one.example.com/".into(),
+            title: "One".into(),
+            pinned: true,
+            tab_index: 0,
+            window_id: "w1".into(),
+            browser: "chrome".into(),
+            profile: "Default".into(),
+            source: tv_core::model::Source::ChromiumSnss,
+            confidence: tv_core::model::Confidence::High,
+            ..Default::default()
+        },
+        TabRecord {
+            url: "https://two.example.com/".into(),
+            title: "Two".into(),
+            pinned: false,
+            tab_index: 1,
+            window_id: "w1".into(),
+            browser: "chrome".into(),
+            profile: "Default".into(),
+            source: tv_core::model::Source::ChromiumSnss,
+            confidence: tv_core::model::Confidence::High,
+            ..Default::default()
+        },
+        // Two identical tabs in one window are legitimate and must both survive.
+        TabRecord {
+            url: "https://two.example.com/".into(),
+            title: "Two again".into(),
+            pinned: false,
+            tab_index: 2,
+            window_id: "w1".into(),
+            browser: "chrome".into(),
+            profile: "Default".into(),
+            source: tv_core::model::Source::ChromiumSnss,
+            confidence: tv_core::model::Confidence::High,
+            ..Default::default()
+        },
+    ];
+
+    let first_batch = write::begin_import_batch(&db, "session_tabs", None, Some("chrome"), Some("Default")).unwrap();
+    let first = write::import_recovered_window(
+        &db,
+        first_batch,
+        "chrome",
+        "Default",
+        "w1",
+        Some(closed),
+        &tabs,
+        "chromium_snss",
+    )
+    .unwrap();
+    assert_eq!(first.items_imported, 3);
+    assert_eq!(first.pinned_imported, 1);
+
+    let second_batch = write::begin_import_batch(&db, "session_tabs", None, Some("chrome"), Some("Default")).unwrap();
+    let second = write::import_recovered_window(
+        &db,
+        second_batch,
+        "chrome",
+        "Default",
+        "w1",
+        Some(closed),
+        &tabs,
+        "chromium_snss",
+    )
+    .unwrap();
+    assert_eq!(second.items_imported, 0, "second import must not duplicate rows");
+
+    let windows: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM closed_window_events", [], |r| r.get(0))
+        .unwrap();
+    let rows: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM closed_tab_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(windows, 1);
+    assert_eq!(rows, 3);
 
     let _ = std::fs::remove_dir_all(vault_path.parent().unwrap());
 }

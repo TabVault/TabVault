@@ -21,12 +21,14 @@ export default function Sidebar({
   current,
   onSelect,
   onSearch,
+  onShortcuts,
   paused,
   stats,
 }: {
   current: Screen;
   onSelect: (screen: Screen) => void;
   onSearch: () => void;
+  onShortcuts: () => void;
   paused: boolean;
   stats: { closedTabs: number; snapshots: number } | null;
 }) {
@@ -50,11 +52,16 @@ export default function Sidebar({
         </button>
       ))}
 
-      <div style={{ padding: '8px 4px 0' }}>
+      <div style={{ padding: '8px 4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
         <button className="nav-item" onClick={onSearch}>
           <span aria-hidden>⌕</span>
           <span>Search everything</span>
           <span className="count">Ctrl K</span>
+        </button>
+        <button className="nav-item" onClick={onShortcuts} title="Keyboard shortcut reference (?)">
+          <span aria-hidden>?</span>
+          <span>Keyboard shortcuts</span>
+          <span className="count">?</span>
         </button>
       </div>
 

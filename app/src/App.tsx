@@ -14,18 +14,30 @@ import MostUsed from './components/MostUsed';
 import Settings from './components/Settings';
 import Recover from './components/Recover';
 import GlobalSearch from './components/GlobalSearch';
+import ShortcutsHelp from './components/ShortcutsHelp';
 import { api, type Settings as SettingsData } from './api';
 import { notifyRestoreResult } from './components/restoreFeedback';
 
 const SCREENS: Screen[] = ['recently', 'timeline', 'pinned', 'mostused', 'recover', 'settings'];
+const SCREEN_PREF_KEY = 'tabvault.screen';
 
 function isScreen(value: unknown): value is Screen {
   return typeof value === 'string' && (SCREENS as string[]).includes(value);
 }
 
+function initialScreen(): Screen {
+  try {
+    const saved = window.localStorage.getItem(SCREEN_PREF_KEY);
+    return isScreen(saved) ? saved : 'recently';
+  } catch {
+    return 'recently';
+  }
+}
+
 export default function App() {
-  const [screen, setScreen] = useState<Screen>('recently');
+  const [screen, setScreen] = useState<Screen>(initialScreen);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [theme, setTheme] = useState<SettingsData['theme']>('system');
   const [stats, setStats] = useState<{ closedTabs: number; snapshots: number } | null>(null);
@@ -126,10 +138,23 @@ export default function App() {
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
+  // Remember the last screen so relaunching lands where the user left off.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SCREEN_PREF_KEY, screen);
+    } catch {
+      // localStorage can be unavailable; the default screen still works.
+    }
+  }, [screen]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable;
+      if (e.key === 'Escape' && shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
@@ -147,6 +172,11 @@ export default function App() {
         return;
       }
       if (inField) return;
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
       // Alt+1..6 jumps straight to a screen.
       if (e.altKey && ['1', '2', '3', '4', '5', '6'].includes(e.key)) {
         e.preventDefault();
@@ -155,7 +185,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [notify]);
+  }, [notify, shortcutsOpen]);
 
   return (
     <div className="app-shell">
@@ -163,6 +193,7 @@ export default function App() {
         current={screen}
         onSelect={setScreen}
         onSearch={() => setSearchOpen(true)}
+        onShortcuts={() => setShortcutsOpen(true)}
         paused={paused}
         stats={stats}
       />
@@ -177,8 +208,10 @@ export default function App() {
 
       <GlobalSearch open={searchOpen} onClose={() => setSearchOpen(false)} notify={notify} />
 
+      <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
       {toast && (
-        <div className="toast" role="status">
+        <div className="toast" role="status" aria-live="polite">
           {toast}
         </div>
       )}

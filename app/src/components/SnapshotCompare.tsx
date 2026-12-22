@@ -10,7 +10,7 @@ import {
   type SnapshotComparison,
   type SnapshotRow,
 } from '../api';
-import { Favicon, fmtDateTime, groupColor } from './Shared';
+import { Favicon, fmtDateTime, groupColor, copyToClipboard } from './Shared';
 import { notifyRestoreResult } from './restoreFeedback';
 
 function fieldLabel(field: string): string {
@@ -50,11 +50,15 @@ export default function SnapshotCompare({
   snapshots,
   notify,
   onClose,
+  initialBeforeId,
+  initialAfterId,
 }: {
   open: boolean;
   snapshots: SnapshotRow[];
   notify: (msg: string) => void;
   onClose: () => void;
+  initialBeforeId?: number | null;
+  initialAfterId?: number | null;
 }) {
   const [beforeId, setBeforeId] = useState<number | null>(null);
   const [afterId, setAfterId] = useState<number | null>(null);
@@ -62,22 +66,48 @@ export default function SnapshotCompare({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [workingTab, setWorkingTab] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<'html' | 'json' | null>(null);
   const beforeSelect = useRef<HTMLSelectElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setResult(null);
     setError(null);
     setWorkingTab(null);
-    setAfterId(snapshots[0]?.id ?? null);
-    setBeforeId(snapshots[1]?.id ?? snapshots[0]?.id ?? null);
+    setExporting(null);
+    setLoading(false);
+    setAfterId(initialAfterId ?? snapshots[0]?.id ?? null);
+    setBeforeId(initialBeforeId ?? snapshots[1]?.id ?? snapshots[0]?.id ?? null);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     requestAnimationFrame(() => beforeSelect.current?.focus());
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, snapshots, onClose]);
+    // "Compare with previous" opens with both sides pre-selected and already
+    // runs the comparison; the plain "Compare snapshots…" picker waits.
+    if (
+      initialBeforeId != null &&
+      initialAfterId != null &&
+      initialBeforeId !== initialAfterId
+    ) {
+      setLoading(true);
+      void api.compareSnapshots(initialBeforeId, initialAfterId)
+        .then((rows) => {
+          if (!cancelled) setResult(rows);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(String(e));
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, snapshots, onClose, initialBeforeId, initialAfterId]);
 
   const runCompare = useCallback(async () => {
     if (beforeId === null || afterId === null) {
@@ -106,6 +136,12 @@ export default function SnapshotCompare({
       .catch((e) => notify(`Could not open URL: ${String(e)}`));
   };
 
+  const copyTabUrl = (tab: ComparisonTab) => {
+    void copyToClipboard(tab.url)
+      .then(() => notify('URL copied to the clipboard.'))
+      .catch((e) => notify(`Could not copy URL: ${String(e)}`));
+  };
+
   const restoreTab = (tab: ComparisonTab) => {
     const key = `${tab.snapshotId}:${tab.windowId}:${tab.tabIndex}`;
     if (workingTab !== null) return;
@@ -120,12 +156,24 @@ export default function SnapshotCompare({
     ).finally(() => setWorkingTab(null));
   };
 
+  const exportReport = (format: 'html' | 'json') => {
+    if (!result || exporting !== null) return;
+    setExporting(format);
+    void api.exportComparison(result.before.id, result.after.id, format)
+      .then((path) => notify(`Comparison report written to ${path}`))
+      .catch((e) => notify(`Could not export report: ${String(e)}`))
+      .finally(() => setExporting(null));
+  };
+
   const actions = (tab: ComparisonTab) => {
     const key = `${tab.snapshotId}:${tab.windowId}:${tab.tabIndex}`;
     return (
       <div className="compare-actions">
         <button className="btn small" title="Open this URL in your default browser" onClick={() => openTab(tab)}>
           Open
+        </button>
+        <button className="btn small" title="Copy this URL to the clipboard" onClick={() => copyTabUrl(tab)}>
+          Copy
         </button>
         <button
           className="btn small"
@@ -216,6 +264,9 @@ export default function SnapshotCompare({
               {snapshots.map((s) => (
                 <option key={s.id} value={s.id}>{snapshotOption(s)}</option>
               ))}
+              {initialBeforeId != null && !snapshots.some((s) => s.id === initialBeforeId) && (
+                <option value={initialBeforeId}>Snapshot #{initialBeforeId} · previous</option>
+              )}
             </select>
           </label>
           <button
@@ -238,6 +289,9 @@ export default function SnapshotCompare({
               {snapshots.map((s) => (
                 <option key={s.id} value={s.id}>{snapshotOption(s)}</option>
               ))}
+              {initialAfterId != null && !snapshots.some((s) => s.id === initialAfterId) && (
+                <option value={initialAfterId}>Snapshot #{initialAfterId}</option>
+              )}
             </select>
           </label>
           <button
@@ -270,6 +324,33 @@ export default function SnapshotCompare({
                   <b>After:</b> {fmtDateTime(result.after.takenMs)} · {result.after.browser}
                   {result.after.profile ? ` / ${result.after.profile}` : ''} · {result.after.tabCount} tabs / {result.after.windowCount} windows
                 </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+                <button
+                  className="btn small"
+                  disabled={exporting !== null}
+                  title="Write a self-contained report to the exports folder"
+                  onClick={() => exportReport('html')}
+                >
+                  {exporting === 'html' ? 'Exporting…' : 'Export HTML report'}
+                </button>
+                <button
+                  className="btn small"
+                  disabled={exporting !== null}
+                  title="Write the comparison as JSON to the exports folder"
+                  onClick={() => exportReport('json')}
+                >
+                  {exporting === 'json' ? 'Exporting…' : 'Export JSON report'}
+                </button>
+                <button
+                  className="btn small"
+                  title="Open the exports folder in File Explorer"
+                  onClick={() =>
+                    void api.exportOpenFolder().catch((e) => notify(`Could not open exports folder: ${String(e)}`))
+                  }
+                >
+                  Open exports folder
+                </button>
               </div>
               {result.windows.length === 0 ? (
                 <div className="compare-empty">

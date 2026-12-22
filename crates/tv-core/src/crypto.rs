@@ -205,9 +205,6 @@ pub fn has_app_bound_key(local_state_json: &str) -> bool {
 }
 
 /// Encrypts a payload with AES-256-GCM, returning `v10 || nonce || ct+tag`.
-///
-/// Present for the inverse round-trip in tests and for exporting diagnostics.
-#[cfg(test)]
 pub fn aes256_gcm_encrypt(key: &[u8; 32], nonce: &[u8; 12], plaintext: &[u8]) -> Vec<u8> {
     use aes_gcm::aead::{Aead, KeyInit};
     let cipher = aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(key));
@@ -219,6 +216,96 @@ pub fn aes256_gcm_encrypt(key: &[u8; 32], nonce: &[u8; 12], plaintext: &[u8]) ->
     out.extend_from_slice(nonce);
     out.extend_from_slice(&ct);
     out
+}
+
+/// Streaming BLAKE3 of a file, as lowercase hex (used by portable bundles to
+/// verify the database copy before replacing the live vault).
+pub fn blake3_file_hex(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| Error::io(path.display(), e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+const PORTABLE_KEY_MAGIC: &[u8] = b"TVKEYv1\0";
+/// Passphrase KDF rounds. BLAKE3 is very fast, so this remains responsive
+/// even on a cold backup import while making guessing a passphrase costly.
+const PORTABLE_KDF_ROUNDS: u32 = 100_000;
+
+fn derive_portable_passphrase_key(passphrase: &str, salt: &[u8; 16]) -> [u8; 32] {
+    let mut initial = blake3::Hasher::new();
+    initial.update(b"tabvault-portable-key-v1");
+    initial.update(salt);
+    initial.update(passphrase.as_bytes());
+    let mut key = *initial.finalize().as_bytes();
+    for round in 0..PORTABLE_KDF_ROUNDS {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&key);
+        hasher.update(salt);
+        hasher.update(&round.to_le_bytes());
+        key = *hasher.finalize().as_bytes();
+    }
+    key
+}
+
+/// Wraps a raw 32-byte vault key with a user-chosen passphrase so a portable
+/// bundle can be opened by another Windows user or machine (where DPAPI from
+/// the original user cannot unwrap the key).
+///
+/// Layout: `"TVKEYv1\0" || salt(16) || AES-256-GCM(v10) of the 32-byte key`.
+pub fn portable_key_wrap(passphrase: &str, raw_key: &[u8; 32]) -> Result<Vec<u8>> {
+    if passphrase.trim().is_empty() {
+        return Err(Error::Other(
+            "a passphrase is required to wrap a portable backup key".into(),
+        ));
+    }
+    let material = random_key_32()?;
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&material[..16]);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&material[16..28]);
+    let derived = derive_portable_passphrase_key(passphrase, &salt);
+    let blob = aes256_gcm_encrypt(&derived, &nonce, raw_key);
+    let mut out = Vec::with_capacity(PORTABLE_KEY_MAGIC.len() + salt.len() + blob.len());
+    out.extend_from_slice(PORTABLE_KEY_MAGIC);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&blob);
+    Ok(out)
+}
+
+/// Unwraps a passphrase-wrapped portable key. Fails authentication on a
+/// wrong passphrase or a corrupted file (never returns garbage bytes).
+pub fn portable_key_unwrap(passphrase: &str, bytes: &[u8]) -> Result<[u8; 32]> {
+    const HEADER: usize = 8 + 16;
+    if bytes.len() < HEADER + 31 {
+        return Err(Error::BadFormat(format!(
+            "passphrase key file is too short ({} bytes)",
+            bytes.len()
+        )));
+    }
+    if &bytes[..8] != PORTABLE_KEY_MAGIC {
+        return Err(Error::BadFormat(
+            "passphrase key file has an unrecognised header".into(),
+        ));
+    }
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&bytes[8..24]);
+    let derived = derive_portable_passphrase_key(passphrase, &salt);
+    let plain = decrypt_os_crypt_v10(&derived, &bytes[HEADER..])?;
+    plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::BadFormat(format!("wrapped key was {} bytes, expected 32", plain.len())))
 }
 
 /// Decrypts an OSCrypt `v10` blob with the given key.
@@ -284,6 +371,33 @@ mod tests {
         // Wrong key must fail authentication, never return "decrypted" garbage.
         let bad_key = [8u8; 32];
         assert!(decrypt_os_crypt_v10(&bad_key, &blob).is_err());
+    }
+
+    #[test]
+    fn portable_key_roundtrip_and_wrong_passphrase_fails() {
+        let raw = [42u8; 32];
+        let wrapped = portable_key_wrap("correct horse battery staple", &raw).unwrap();
+        assert_eq!(
+            portable_key_unwrap("correct horse battery staple", &wrapped).unwrap(),
+            raw
+        );
+        assert!(portable_key_unwrap("wrong passphrase", &wrapped).is_err());
+        let mut corrupt = wrapped.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(portable_key_unwrap("correct horse battery staple", &corrupt).is_err());
+        assert!(portable_key_unwrap("correct horse battery staple", &wrapped[..20]).is_err());
+        assert!(portable_key_wrap("   ", &raw).is_err());
+    }
+
+    #[test]
+    fn blake3_file_hash_matches_in_memory_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.bin");
+        std::fs::write(&path, b"hello portable backup").unwrap();
+        assert_eq!(
+            blake3_file_hex(&path).unwrap(),
+            blake3::hash(b"hello portable backup").to_hex().to_string()
+        );
     }
 
     #[test]

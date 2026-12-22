@@ -27,11 +27,17 @@ export default function ActivityChart({
   metric,
   onMetricChange,
   loading,
+  browsers,
+  browser,
+  onBrowserChange,
 }: {
   data: DayActivity[];
   metric: Metric;
   onMetricChange: (metric: Metric) => void;
   loading?: boolean;
+  browsers: string[];
+  browser?: string;
+  onBrowserChange: (browser: string | undefined) => void;
 }) {
   const [hovered, setHovered] = useState<number | null>(null);
   const max = Math.max(1, ...data.map((d) => valueOf(d, metric)));
@@ -44,7 +50,8 @@ export default function ActivityChart({
         <div>
           <div className="activity-title">Last 30 days</div>
           <div className="muted" style={{ fontSize: 11.5 }}>
-            {metric === 'count' ? 'Visits per day' : 'Active time per day'} · from daily visit rollups
+            {metric === 'count' ? 'Visits per day' : 'Active time per day'}
+            {browser ? ` · ${browser.charAt(0).toUpperCase() + browser.slice(1)}` : ''} · from daily visit rollups
           </div>
         </div>
         <div className="activity-toggle" role="group" aria-label="Activity chart metric">
@@ -63,6 +70,17 @@ export default function ActivityChart({
             Active time
           </button>
         </div>
+        <select
+          value={browser ?? ''}
+          onChange={(e) => onBrowserChange(e.target.value || undefined)}
+          aria-label="Activity chart browser"
+          style={{ minWidth: 120 }}
+        >
+          <option value="">All browsers</option>
+          {browsers.map((b) => (
+            <option key={b} value={b}>{b.charAt(0).toUpperCase() + b.slice(1)}</option>
+          ))}
+        </select>
         <div className="activity-readout" aria-live="polite">
           {loading
             ? 'Loading…'
@@ -84,7 +102,7 @@ export default function ActivityChart({
           <div
             className="chart-bars"
             role="img"
-            aria-label={`${metric === 'count' ? 'Visits' : 'Active time'} per day for the last ${data.length} days`}
+            aria-label={`${metric === 'count' ? 'Visits' : 'Active time'} per day for the last ${data.length} days${browser ? ` in ${browser}` : ''}`}
           >
             {data.map((day, index) => {
               const value = valueOf(day, metric);

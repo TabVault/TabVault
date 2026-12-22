@@ -1,9 +1,9 @@
 // Recover from the past: auto-detect every browser profile on this machine and
 // let the user import what they already lost — no browser extension required.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, type DetectedProfileInfo, type ImportOutcome, type SessionFileInfo } from '../api';
-import { fmtDateTime } from './Shared';
+import { fmtDateTime, loadStored, storeValue } from './Shared';
 
 function kindLabel(kind: string): string {
   switch (kind) {
@@ -22,11 +22,26 @@ function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const VIEW_KEY = 'tabvault.recover.view';
+
+type KindFilter = 'all' | 'session' | 'history';
+
+function loadRecoverView(): { filter: string; kindFilter: KindFilter } {
+  const raw = loadStored<Record<string, unknown>>(VIEW_KEY, {});
+  return {
+    filter: typeof raw.filter === 'string' ? raw.filter.slice(0, 200) : '',
+    kindFilter: raw.kindFilter === 'session' || raw.kindFilter === 'history' ? raw.kindFilter : 'all',
+  };
+}
+
 export default function Recover({ notify }: { notify: (msg: string) => void }) {
+  const [initialView] = useState(loadRecoverView);
   const [profiles, setProfiles] = useState<DetectedProfileInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyFile, setBusyFile] = useState<string | null>(null);
   const [imported, setImported] = useState<ImportOutcome[]>([]);
+  const [filter, setFilter] = useState(initialView.filter);
+  const [kindFilter, setKindFilter] = useState<KindFilter>(initialView.kindFilter);
 
   const scan = async () => {
     setLoading(true);
@@ -40,6 +55,15 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
   useEffect(() => {
     void scan();
   }, []);
+
+  useEffect(() => {
+    storeValue(VIEW_KEY, { filter, kindFilter });
+  }, [filter, kindFilter]);
+
+  const clearFilters = () => {
+    setFilter('');
+    setKindFilter('all');
+  };
 
   const importFile = async (file: SessionFileInfo, browser: string, profile: string) => {
     setBusyFile(file.path);
@@ -57,10 +81,35 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
     }
   };
 
-  const historyFiles = (p: DetectedProfileInfo) =>
-    p.files.filter((f) => f.kind === 'chromium_history' || f.kind === 'firefox_places');
-  const sessionFiles = (p: DetectedProfileInfo) =>
-    p.files.filter((f) => f.kind !== 'chromium_history' && f.kind !== 'firefox_places');
+  const isHistoryKind = (kind: string) => kind === 'chromium_history' || kind === 'firefox_places';
+
+  const visibleFiles = (p: DetectedProfileInfo): SessionFileInfo[] => {
+    const q = filter.trim().toLowerCase();
+    const profileMatches =
+      !q ||
+      p.browser.toLowerCase().includes(q) ||
+      p.profileDir.toLowerCase().includes(q) ||
+      (p.displayName ?? '').toLowerCase().includes(q);
+    return p.files.filter((file) => {
+      const history = isHistoryKind(file.kind);
+      if (kindFilter === 'session' && history) return false;
+      if (kindFilter === 'history' && !history) return false;
+      if (profileMatches) return true;
+      return (
+        file.name.toLowerCase().includes(q) ||
+        kindLabel(file.kind).toLowerCase().includes(q)
+      );
+    });
+  };
+
+  const filteredProfiles = useMemo(() => {
+    return profiles
+      .map((profile) => ({ profile, files: visibleFiles(profile) }))
+      .filter((entry) => entry.files.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profiles, filter, kindFilter]);
+
+  const totalFiles = profiles.reduce((n, p) => n + visibleFiles(p).length, 0);
 
   return (
     <div className="screen">
@@ -77,6 +126,49 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
         </button>
       </div>
 
+      {profiles.length > 0 && (
+        <div className="screen-header" style={{ marginTop: -4 }}>
+          <input
+            type="search"
+            placeholder="Filter files by name, kind or profile…"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            aria-label="Filter recoverable files"
+            spellCheck={false}
+          />
+          <button
+            className={`chip ${kindFilter === 'all' ? 'active' : ''}`}
+            onClick={() => setKindFilter('all')}
+          >
+            All files
+          </button>
+          <button
+            className={`chip ${kindFilter === 'session' ? 'active' : ''}`}
+            onClick={() => setKindFilter('session')}
+          >
+            Session files
+          </button>
+          <button
+            className={`chip ${kindFilter === 'history' ? 'active' : ''}`}
+            onClick={() => setKindFilter('history')}
+          >
+            History files
+          </button>
+          <span className="muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
+            Showing {totalFiles.toLocaleString()} file{totalFiles === 1 ? '' : 's'}
+          </span>
+          {(filter || kindFilter !== 'all') && (
+            <button
+              className="btn small"
+              title="Reset the Recover filters"
+              onClick={clearFilters}
+            >
+              Reset view
+            </button>
+          )}
+        </div>
+      )}
+
       {profiles.length === 0 && !loading ? (
         <div className="empty">
           <h3>No browser profiles found</h3>
@@ -84,23 +176,50 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
         </div>
       ) : (
         <div className="list" style={{ padding: 14, overflow: 'auto' }}>
-          {profiles.map((profile) => (
+          {profiles.length > 0 && filteredProfiles.length === 0 && !loading && (
+            <div className="empty">
+              <h3>No files match this filter</h3>
+              <p>
+                Try a different word or switch back to All files.{' '}
+                <button
+                  className="btn small"
+                  onClick={clearFilters}
+                >
+                  Clear filters
+                </button>
+              </p>
+            </div>
+          )}
+          {filteredProfiles.map(({ profile, files }) => {
+            const shownSessions = files.filter((f) => !isHistoryKind(f.kind));
+            const shownHistory = files.filter((f) => isHistoryKind(f.kind));
+            return (
             <section key={`${profile.browser}-${profile.path}`} className="card" style={{ marginBottom: 14 }}>
               <h2 style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span className="badge source">{profile.browser}</span>
                 <span>{profile.displayName ?? profile.profileDir}</span>
                 <span className="muted" style={{ textTransform: 'none', letterSpacing: 0, marginLeft: 'auto', fontSize: 11 }}>
-                  {profile.files.length} file{profile.files.length === 1 ? '' : 's'}
+                  {files.length} file{files.length === 1 ? '' : 's'}
                 </span>
+                <button
+                  className="btn small"
+                  title="Open this profile's folder in File Explorer"
+                  onClick={() =>
+                    void api.openFolder(profile.path)
+                      .catch((e) => notify(`Could not open folder: ${String(e)}`))
+                  }
+                >
+                  Open folder
+                </button>
               </h2>
 
               <div className="muted" style={{ fontSize: 11, marginBottom: 10, wordBreak: 'break-all' }}>{profile.path}</div>
 
-              {sessionFiles(profile).length > 0 && (
+              {shownSessions.length > 0 && (
                 <>
                   <div className="muted" style={{ fontSize: 11, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Session files</div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
-                    {sessionFiles(profile).map((file) => (
+                    {shownSessions.map((file) => (
                       <div key={file.path} className="row" style={{ padding: '8px 12px', minHeight: 0, border: '1px solid var(--border)', borderRadius: 8 }}>
                         <div className="row-text" style={{ flex: 1 }}>
                           <div className="row-title" style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>{file.name}</div>
@@ -125,11 +244,11 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                 </>
               )}
 
-              {historyFiles(profile).length > 0 && (
+              {shownHistory.length > 0 && (
                 <>
                   <div className="muted" style={{ fontSize: 11, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>History (seeds visit stats, not open tabs)</div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {historyFiles(profile).map((file) => (
+                    {shownHistory.map((file) => (
                       <div key={file.path} className="row" style={{ padding: '8px 12px', minHeight: 0, border: '1px solid var(--border)', borderRadius: 8 }}>
                         <div className="row-text" style={{ flex: 1 }}>
                           <div className="row-title" style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>{file.name}</div>
@@ -151,12 +270,9 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                   </div>
                 </>
               )}
-
-              {profile.files.length === 0 && (
-                <div className="muted" style={{ padding: 8 }}>No readable session or history files found for this profile.</div>
-              )}
             </section>
-          ))}
+            );
+          })}
 
           {imported.length > 0 && (
             <div className="card">

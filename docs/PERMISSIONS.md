@@ -101,7 +101,26 @@ Everything lands in `%APPDATA%\TabVault\tabvault.db` (SQLite, WAL). Snapshots
 age out per the retention tiers in Settings (default: keep everything 24 h,
 hourly for 30 days, daily for 1 year). **Closed-tab and closed-window history
 is permanent** — that is the product. `backups/` keeps 14 days of daily copies
-(configurable). History/visit stats age out only when they carry no signal.
+(configurable), plus `tabvault-pre-restore-*` safety copies and manual
+backups. History/visit stats age out only when they carry no signal.
+
+Other files TabVault writes beside the vault, all local:
+
+- `key.dpapi` — the DPAPI-wrapped SQLCipher key when encryption is enabled.
+- `backups/portable/` (or the custom folder chosen in Settings) — portable
+  backup bundles: the database, `manifest.json`, `key.dpapi` and the
+  passphrase-wrapped `key.passphrase`.
+- `portable-passphrase.dpapi` — the DPAPI-wrapped schedule passphrase used by
+  weekly portable bundles; it is intentionally kept outside the database, and
+  only exists once a schedule passphrase has been saved.
+- `exports/` — JSON/HTML history exports, CSV exports (closed tabs, snapshots)
+  and snapshot comparison reports.
+
+Restoring or importing a backup writes a fresh `tabvault-pre-restore-*.db`
+(and its key sidecar when encrypted). The most recent one is remembered for
+**Undo last restore** until the next restore or app restart; older copies
+remain subject to the backup rotation limit. Nothing is uploaded; there is no
+network code in the app or host.
 
 ## Uninstalling cleanly
 

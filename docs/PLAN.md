@@ -1,6 +1,6 @@
 # TabVault — Plan
 
-## Status (M0–M6 build complete and verified end-to-end)
+## Status (M0–M12 build complete and verified end-to-end)
 
 - [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
@@ -30,6 +30,43 @@
       restore, snapshot comparison grouped by window with before/after field
       values, in-app local backup listing + safe restore (safety copy and
       key.dpapi handled together), and a 30-day activity chart.
+- [x] **M9** — Search & portability: snapshot tab search (title/URL/domain,
+      grouped by snapshot and window with preview jump), per-browser filters
+      for Most Used and the activity chart, portable backup bundles
+      (manifest + BLAKE3 checksum + passphrase-wrapped key + DPAPI re-wrap +
+      restore-as-plaintext), and Timeline change counts + Compare previous.
+- [x] **M10** — Recovery & polish: **Undo the last restore** (in-memory safety
+      record, restores the pre-restore vault and key together), comparison
+      **HTML/JSON reports** in `exports/`, **configurable portable bundle
+      folder** (relative paths resolved from the data folder, `%VAR%`
+      expanded), **weekly scheduled portable bundles** (DPAPI-protected
+      passphrase outside the DB, rotating retention, status/error surface),
+      vault **diagnostics + integrity check + VACUUM**, closed-tab and
+      snapshot **CSV exports**, per-backup **integrity verification**, backup
+      search/filter/sort, Recently Closed sort + Open/Copy URL, Timeline
+      custom date range, Recover file/kind filters, Pinned Vault sort +
+      Copy URL, Global Search kind filters, keyboard shortcut reference,
+      error boundary, remembered screen, and a 500-item enhancement register
+      in [`docs/ENHANCEMENTS.md`](ENHANCEMENTS.md).
+- [x] **M11** — Continuation pass: scheduled-bundle **Run now**, next-run
+      status and **Forget** passphrase; **Verify** and **Delete** for portable
+      bundles; **Delete backup**, newest-backup summary, **Open backups
+      folder**; **Copy path** and last-VACUUM time in diagnostics; **Copy
+      URLs** for selections in Recently Closed and all visible URLs in Pinned
+      Vault; **Copy URL** in Timeline previews; **Open exports folder** in
+      comparison; Global Search **recent searches**; **Open folder** on Recover
+      profile cards; `aria-live` toasts. Enhancement register now shows 83
+      implemented items with the remaining 417 planned.
+- [x] **M12** — Roadmap completion: native Windows folder picker for the
+      portable bundle folder (SHBrowseForFolderW) and **Import from folder…**
+      for bundles outside the configured root; backup **Preview** (read-only
+      counts, schema/encryption state, readable-error message) shown before
+      restore and folded into the confirmation; **Restore all visible**,
+      Shift-click range selection, **Window here**, and >20-tab confirmations
+      in Recently Closed; remembered sort/filter/date-range views for Recently
+      Closed, Timeline, Pinned Vault, Recover and Most Used with per-screen
+      reset actions. Enhancement register now shows 94 implemented items with
+      the remaining 406 planned.
 
 ### Verified end-to-end on this machine
 

@@ -4,17 +4,44 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type PinnedSiteRow, type RestoreMode } from '../api';
-import { Favicon, fmtDate, groupColor } from './Shared';
+import { Favicon, fmtDate, groupColor, copyToClipboard, loadStored, storeValue } from './Shared';
 import { notifyRestoreResult } from './restoreFeedback';
 
+type SortOrder = 'last' | 'first' | 'pins' | 'title' | 'domain';
+
+const VIEW_KEY = 'tabvault.pinned.view';
+
+interface PinnedView {
+  skipOpen: boolean;
+  newWindow: boolean;
+  browser: string;
+  currentOnly: boolean;
+  sort: SortOrder;
+}
+
+function loadPinnedView(): PinnedView {
+  const raw = loadStored<Record<string, unknown>>(VIEW_KEY, {});
+  return {
+    skipOpen: raw.skipOpen !== false,
+    newWindow: raw.newWindow !== false,
+    browser: typeof raw.browser === 'string' ? raw.browser : '',
+    currentOnly: raw.currentOnly === true,
+    sort: typeof raw.sort === 'string' && ['last', 'first', 'pins', 'title', 'domain'].includes(raw.sort)
+      ? (raw.sort as SortOrder)
+      : 'last',
+  };
+}
+
 export default function PinnedVault({ notify }: { notify: (msg: string) => void }) {
+  const [initialView] = useState(loadPinnedView);
   const [sites, setSites] = useState<PinnedSiteRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [skipOpen, setSkipOpen] = useState(true);
-  const [newWindow, setNewWindow] = useState(true);
+  const [skipOpen, setSkipOpen] = useState(initialView.skipOpen);
+  const [newWindow, setNewWindow] = useState(initialView.newWindow);
   const [query, setQuery] = useState('');
-  const [browser, setBrowser] = useState<string | undefined>(undefined);
-  const [currentOnly, setCurrentOnly] = useState(false);
+  const [browser, setBrowser] = useState<string | undefined>(initialView.browser || undefined);
+  const [currentOnly, setCurrentOnly] = useState(initialView.currentOnly);
+  const [sort, setSort] = useState<SortOrder>(initialView.sort);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -32,11 +59,31 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
     void load();
   }, [load]);
 
+  useEffect(() => {
+    storeValue(VIEW_KEY, {
+      skipOpen,
+      newWindow,
+      browser: browser ?? '',
+      currentOnly,
+      sort,
+    });
+  }, [skipOpen, newWindow, browser, currentOnly, sort]);
+
+  const hasCustomView = sort !== 'last' || browser !== undefined || currentOnly || !newWindow || !skipOpen;
+
+  const resetView = () => {
+    setSort('last');
+    setBrowser(undefined);
+    setCurrentOnly(false);
+    setNewWindow(true);
+    setSkipOpen(true);
+  };
+
   const currentPins = useMemo(() => sites.filter((s) => s.currentlyPinned), [sites]);
   const browsers = useMemo(() => [...new Set(sites.map((s) => s.browser))].sort(), [sites]);
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return sites.filter((s) => {
+    const filtered = sites.filter((s) => {
       if (currentOnly && !s.currentlyPinned) return false;
       if (browser && s.browser !== browser) return false;
       if (!q) return true;
@@ -47,7 +94,22 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
         (s.groupName ?? '').toLowerCase().includes(q)
       );
     });
-  }, [sites, query, browser, currentOnly]);
+    return [...filtered].sort((a, b) => {
+      switch (sort) {
+        case 'first':
+          return a.firstPinnedMs - b.firstPinnedMs;
+        case 'pins':
+          return b.pinCount - a.pinCount || b.lastPinnedMs - a.lastPinnedMs;
+        case 'title':
+          return (a.title || a.domain).localeCompare(b.title || b.domain);
+        case 'domain':
+          return a.domain.localeCompare(b.domain) || b.lastPinnedMs - a.lastPinnedMs;
+        case 'last':
+        default:
+          return b.lastPinnedMs - a.lastPinnedMs;
+      }
+    });
+  }, [sites, query, browser, currentOnly, sort]);
 
   const mode: RestoreMode = { newWindow, skipOpen };
 
@@ -68,6 +130,19 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
     void notifyRestoreResult(notify, api.restorePinnedSite(site.id, mode), 1);
   };
 
+  const copyUrl = (site: PinnedSiteRow) => {
+    void copyToClipboard(site.url)
+      .then(() => notify('URL copied to the clipboard.'))
+      .catch((e) => notify(`Could not copy URL: ${String(e)}`));
+  };
+
+  const copyVisibleUrls = () => {
+    if (visible.length === 0) return;
+    void copyToClipboard(visible.map((s) => s.url).join('\n'))
+      .then(() => notify(`Copied ${visible.length} URL${visible.length === 1 ? '' : 's'} to the clipboard.`))
+      .catch((e) => notify(`Could not copy URLs: ${String(e)}`));
+  };
+
   return (
     <div className="screen">
       <div className="screen-header" style={{ justifyContent: 'space-between' }}>
@@ -78,14 +153,23 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <label className="chip" title="Open the restored tabs in a new window">
-            <input type="checkbox" checked={newWindow} onChange={(e) => setNewWindow(e.target.checked)} style={{ marginRight: 6 }} />
-            new window
-          </label>
-          <label className="chip" title="Skip URLs that are already open">
-            <input type="checkbox" checked={skipOpen} onChange={(e) => setSkipOpen(e.target.checked)} style={{ marginRight: 6 }} />
-            skip already-open
-          </label>
+        <label className="chip" title="Open the restored tabs in a new window">
+          <input type="checkbox" checked={newWindow} onChange={(e) => setNewWindow(e.target.checked)} style={{ marginRight: 6 }} />
+          new window
+        </label>
+        <label className="chip" title="Skip URLs that are already open">
+          <input type="checkbox" checked={skipOpen} onChange={(e) => setSkipOpen(e.target.checked)} style={{ marginRight: 6 }} />
+          skip already-open
+        </label>
+        {hasCustomView && (
+          <button
+            className="btn small"
+            title="Reset sort, filters and restore options for Pinned Vault"
+            onClick={resetView}
+          >
+            Reset view
+          </button>
+        )}
           <button
             className="btn primary"
             onClick={repinCurrent}
@@ -119,12 +203,27 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
             <option key={b} value={b}>{b.charAt(0).toUpperCase() + b.slice(1)}</option>
           ))}
         </select>
+        <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)} aria-label="Sort pinned sites">
+          <option value="last">Recently pinned</option>
+          <option value="first">First pinned</option>
+          <option value="pins">Most pinned</option>
+          <option value="title">Title A–Z</option>
+          <option value="domain">Domain A–Z</option>
+        </select>
         <button
           className={`chip ${currentOnly ? 'active' : ''}`}
           aria-pressed={currentOnly}
           onClick={() => setCurrentOnly((v) => !v)}
         >
           Currently pinned only
+        </button>
+        <button
+          className="btn small"
+          disabled={visible.length === 0}
+          title="Copy all URLs currently shown, one per line"
+          onClick={copyVisibleUrls}
+        >
+          Copy URLs
         </button>
         <button className="btn small" onClick={() => void load()}>Refresh</button>
         <span className="muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
@@ -188,6 +287,13 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
                   }
                 >
                   Open
+                </button>
+                <button
+                  className="btn small"
+                  title="Copy this URL to the clipboard"
+                  onClick={() => copyUrl(site)}
+                >
+                  Copy
                 </button>
               </div>
             </div>

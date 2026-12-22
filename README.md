@@ -213,21 +213,26 @@ Uninstall with `-Uninstall`.
 
 | Screen | What you can do |
 |---|---|
-| **Recently Closed** *(home)* | Search title/URL/domain; filter by pinned-only, browser, source, date range. Restore one tab, a selection, a whole closed window (`Restore window`), or everything selected, into a new window or the current one. Skip-already-open toggle per restore. Group by source file, and **Undo import** removes exactly that batch's rows and marks it undone (re-importing works again). |
-| **Timeline** | Browse snapshots filtered by date range and browser, isolate recovery points, preview exactly which windows, pinned tabs and groups existed at that moment, **Restore window** for just one captured window, **Restore this snapshot** for all of it, and **Compare snapshots…** for added/removed/changed tabs grouped by window. |
-| **Pinned Vault** | Every site you ever pinned, with first/last pinned dates and group colors. **Re-pin currently pinned** re-opens exactly what you pin today; **Re-pin everything ever pinned** re-opens the full history, pinned, with original groups. Filter by text/browser/current state, and per-row **Restore** for one site at a time. Plus a tray item: **Re-pin current pinned tabs**. |
-| **Most Used** | Top sites by visit count or active time — today / this week / this month / all time, backed by daily visit rollups. A compact 30-day activity chart (visits or active time, hover readout) sits above the list. |
-| **Recover from the past** | See above; re-importing the same file is idempotent (rows dedupe by URL + close time). |
-| **Settings** | Capture interval, retention tiers (also applied automatically once a day), exclusion list, pause toggle, theme (live), start-with-Windows, minimize-to-tray, daily backup + backup retention, encryption at rest, mass-close threshold/window, JSON/HTML export + seed import, and a **Local backups** list (size, timestamp, readability) with safe restore (pre-restore safety copy + key.dpapi handled together). |
+| **Recently Closed** *(home)* | Search title/URL/domain; filter by pinned-only, browser, source, date range; sort newest/oldest/title/domain/most active; clear all filters in one click. Restore one tab, a selection, a whole closed window (`Restore window` or **Window here**), **Restore all visible**, or everything selected, into a new window or the current one. Shift-click selects a range of visible rows; bulk restores over 20 tabs ask for confirmation. Skip-already-open toggle per restore. Rows also have **Open** and **Copy URL**, and a selection has **Copy URLs**. Group by source file, and **Undo import** removes exactly that batch's rows and marks it undone (re-importing works again). |
+| **Timeline** | Search inside snapshots by title/URL/domain (server-side over recorded snapshot tabs, grouped by snapshot and window, jumps the preview to the matched window). Browse snapshots filtered by date range, browser, or a custom **From/To** date range, isolate recovery points, preview captured windows (each preview tab has **Copy** and **Open**), **Restore window** for one window, **Restore this snapshot** for all of it, and **Compare snapshots…** (plus per-row **+N -M** change counts and **Compare prev**). The comparison view can export a standalone **HTML or JSON report** to `exports/` and open the exports folder. |
+| **Pinned Vault** | Every site you ever pinned, with first/last pinned dates and group colors. **Re-pin currently pinned** re-opens exactly what you pin today; **Re-pin everything ever pinned** re-opens the full history, pinned, with original groups. Filter by text/browser/current state, sort by recently/first pinned, most pinned, title or domain, use **Copy URLs** for everything visible, and per-row **Restore**, **Open** and **Copy URL**. Plus a tray item: **Re-pin current pinned tabs**. |
+| **Most Used** | Top sites by visit count or active time — today / this week / this month / all time, backed by daily visit rollups, with a browser filter. A compact 30-day activity chart (visits or active time, hover readout, browser filter) sits above the list. |
+| **Recover from the past** | See above; re-importing the same file is idempotent (rows dedupe by URL + close time). Filter files by name/kind/profile and switch between All / Session / History files; each profile card has **Open folder**. |
+| **Settings** | Capture interval, retention tiers (also applied automatically once a day), exclusion list, pause toggle, theme (live), start-with-Windows, minimize-to-tray, daily backup + backup retention, encryption at rest, mass-close threshold/window, JSON/HTML/CSV export + seed import, a **Local backups** list (size, timestamp, readability, newest-backup summary) with search/filter/sort, per-backup **Preview** (read-only counts shown before restore and in the confirmation), **Verify** (integrity check) and **Delete**, safe restore and **Undo last restore**, **Portable backup bundles** with manifest/checksum, passphrase-protected key re-wrapping, restore-as-plaintext, a configurable bundle folder with **Browse…** native folder picker and `%VAR%` expansion, **Import from folder…** for bundles outside the root, **Open folder**, per-bundle **Verify**/**Delete**, and optional **weekly automatic bundles** using a DPAPI-protected schedule passphrase stored outside the database (with **Run now**, **Forget**, and next-run status), plus a **Diagnostics & storage** card (integrity check, file/page stats, row counts, **Optimize vault**, last-optimize time, **Copy path**). |
 
 ### Keyboard
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+K` | Search everything (title, domain, URL, pinned state, visit stats) |
+| `Ctrl+K` | Search everything (title, domain, URL, pinned state, visit stats) with All/Pinned/Closed/Visited filters and recent searches |
 | `Ctrl+Alt+R` | Restore the most recently closed window |
 | `Alt+1` … `Alt+6` | Jump to Recently Closed / Timeline / Pinned Vault / Most Used / Recover / Settings |
-| `Escape` | Close the search overlay |
+| `?` | Open the keyboard shortcut reference (also in the sidebar) |
+| `Escape` | Close the search overlay, shortcut reference, or comparison view |
+
+The last screen you used is remembered between launches. Recently Closed, Timeline, Pinned Vault, Recover and Most Used also remember their sort, filters and date ranges locally; each has a reset action (**Clear filters** / **Reset view**) that restores defaults without touching the vault. A render error shows a recovery panel with the details and a reload button instead of a blank window.
+
+Enhancements are tracked in [`docs/ENHANCEMENTS.md`](docs/ENHANCEMENTS.md) — 500 concrete, numbered improvements with their current status.
 
 ## Privacy, security, and what the extension asks for
 

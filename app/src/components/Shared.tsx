@@ -99,3 +99,44 @@ export function groupColor(color: string | null | undefined): string {
     default: return '#9e9e9e';
   }
 }
+
+// Copies text to the clipboard, falling back to a hidden textarea when the
+// async clipboard API is unavailable in the webview.
+export async function copyToClipboard(text: string): Promise<void> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+    // fall through to the legacy path
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(area);
+  if (!ok) throw new Error('clipboard is unavailable');
+}
+
+// Small, safe localStorage helpers for UI preferences (never vault data).
+export function loadStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function storeValue(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // localStorage can be unavailable; preferences simply do not persist.
+  }
+}

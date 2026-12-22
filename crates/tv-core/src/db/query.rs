@@ -352,6 +352,81 @@ pub fn list_snapshots(
     Ok(rows)
 }
 
+/// One matching tab inside a stored snapshot.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotTabHit {
+    pub snapshot_id: i64,
+    pub taken_ms: i64,
+    pub browser: String,
+    pub profile: String,
+    pub tab_count: i64,
+    pub window_count: i64,
+    pub dropped_count: i64,
+    pub reason: String,
+    pub recovery_point: bool,
+    pub window_id: String,
+    pub tab_index: i64,
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<String>,
+    pub pinned: bool,
+    pub group_name: Option<String>,
+    pub group_color: Option<String>,
+}
+
+/// Searches tab titles, URLs and domains inside stored snapshots. Results are
+/// newest snapshot first, then grouped by window and tab order; the Timeline
+/// builds its snapshot → window groups from this order.
+pub fn search_snapshots(
+    conn: &Connection,
+    query: &str,
+    limit: u32,
+) -> Result<Vec<SnapshotTabHit>> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let like = format!("%{}%", escape_like(trimmed));
+    let limit = limit.clamp(1, 500) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.taken_ms, s.browser, s.profile, s.tab_count, s.window_count,
+                s.dropped_count, s.reason, s.recovery_point,
+                t.window_id, t.tab_index, t.url, t.title, t.favicon, t.pinned,
+                t.group_name, t.group_color
+         FROM tabs t JOIN snapshots s ON s.id = t.snapshot_id
+         WHERE t.title LIKE ?1 ESCAPE '\\'
+            OR t.url LIKE ?1 ESCAPE '\\'
+            OR t.url_key LIKE ?1 ESCAPE '\\'
+         ORDER BY s.taken_ms DESC, s.id DESC, t.window_id ASC, t.tab_index ASC, t.id ASC
+         LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(rusqlite::params![like, limit], |r| {
+            Ok(SnapshotTabHit {
+                snapshot_id: r.get(0)?,
+                taken_ms: r.get(1)?,
+                browser: r.get(2)?,
+                profile: r.get(3)?,
+                tab_count: r.get(4)?,
+                window_count: r.get(5)?,
+                dropped_count: r.get(6)?,
+                reason: r.get(7)?,
+                recovery_point: r.get::<_, i64>(8)? != 0,
+                window_id: r.get(9)?,
+                tab_index: r.get(10)?,
+                url: r.get(11)?,
+                title: r.get(12)?,
+                favicon: r.get(13)?,
+                pinned: r.get::<_, i64>(14)? != 0,
+                group_name: r.get(15)?,
+                group_color: r.get(16)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// Full reconstruction of a snapshot for the timeline preview/restore.
 pub fn snapshot_detail(conn: &Connection, snapshot_id: i64) -> Result<Option<BrowserSnapshot>> {
     let Some(row) = conn
@@ -465,6 +540,7 @@ pub fn top_sites(
     window: &str,
     metric: &str,
     limit: u32,
+    browser: Option<&str>,
 ) -> Result<Vec<SiteStatRow>> {
     let now = crate::time::now_ms();
     let today = crate::time::local_day_start_ms(now);
@@ -496,7 +572,7 @@ pub fn top_sites(
             "active" => "total_active DESC, total_visits DESC",
             _ => "total_visits DESC, total_active DESC",
         };
-        let sql = format!(
+        let mut sql = String::from(
             "SELECT s.id, s.url, s.url_key, s.domain, s.title, s.favicon,
                     COALESCE(SUM(d.visit_count), 0) AS total_visits,
                     COALESCE(SUM(d.active_ms), 0) AS total_active,
@@ -504,14 +580,20 @@ pub fn top_sites(
              FROM visit_stats s
              JOIN visit_daily d
                ON d.browser = s.browser AND d.profile = s.profile AND d.url_key = s.url_key
-             WHERE d.day_ms >= ?1
-             GROUP BY s.id
-             ORDER BY {order}
-             LIMIT ?2"
+             WHERE d.day_ms >= ?",
         );
+        let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(since)];
+        if let Some(b) = browser {
+            sql.push_str(" AND s.browser = ?");
+            binds.push(Box::new(b.to_string()));
+        }
+        sql.push_str(&format!(" GROUP BY s.id ORDER BY {order} LIMIT ?"));
+        binds.push(Box::new(limit));
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(rusqlite::params![since, limit], |r| map_row(r))?
+            .query_map(rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())), |r| {
+                map_row(r)
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         return Ok(rows);
     }
@@ -520,16 +602,23 @@ pub fn top_sites(
         "active" => "active_ms DESC",
         _ => "visit_count DESC, active_ms DESC",
     };
-    let sql = format!(
+    let mut sql = String::from(
         "SELECT id, url, url_key, domain, title, favicon, visit_count, active_ms,
                 last_seen_ms, first_seen_ms, pinned
-         FROM visit_stats
-         ORDER BY {order}
-         LIMIT ?1"
+         FROM visit_stats",
     );
+    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if let Some(b) = browser {
+        sql.push_str(" WHERE browser = ?");
+        binds.push(Box::new(b.to_string()));
+    }
+    sql.push_str(&format!(" ORDER BY {order} LIMIT ?"));
+    binds.push(Box::new(limit));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map(rusqlite::params![limit], |r| map_row(r))?
+        .query_map(rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())), |r| {
+            map_row(r)
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -545,22 +634,35 @@ pub struct DayActivity {
 
 /// Returns one row per day for the last `days` days (oldest first), filling
 /// days with no activity as zeros. Aggregates come from the daily rollups.
-pub fn daily_activity(conn: &Connection, days: u32, now: i64) -> Result<Vec<DayActivity>> {
+/// An optional `browser` narrows the whole chart to that browser.
+pub fn daily_activity(
+    conn: &Connection,
+    days: u32,
+    now: i64,
+    browser: Option<&str>,
+) -> Result<Vec<DayActivity>> {
     let days = days.clamp(1, 90);
     let today = crate::time::local_day_start_ms(now);
     let earliest = today - days as i64 * 86_400_000;
     let mut by_day: std::collections::BTreeMap<i64, (i64, i64)> =
         std::collections::BTreeMap::new();
     {
-        let mut stmt = conn.prepare(
+        let mut sql = String::from(
             "SELECT day_ms, COALESCE(SUM(visit_count), 0), COALESCE(SUM(active_ms), 0)
              FROM visit_daily
-             WHERE day_ms >= ?1
-             GROUP BY day_ms",
+             WHERE day_ms >= ?",
+        );
+        let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(earliest)];
+        if let Some(b) = browser {
+            sql.push_str(" AND browser = ?");
+            binds.push(Box::new(b.to_string()));
+        }
+        sql.push_str(" GROUP BY day_ms");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())),
+            |r| Ok((r.get::<_, i64>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))),
         )?;
-        let rows = stmt.query_map([earliest], |r| {
-            Ok((r.get::<_, i64>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
-        })?;
         for row in rows {
             let (day, totals) = row?;
             by_day.insert(day, totals);
@@ -582,6 +684,20 @@ pub fn daily_activity(conn: &Connection, days: u32, now: i64) -> Result<Vec<DayA
         });
     }
     Ok(out)
+}
+
+/// Distinct browsers that currently have statistics (for the Most Used and
+/// activity chart browser selectors).
+pub fn stat_browsers(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT browser FROM visit_stats
+         WHERE visit_count > 0 OR active_ms > 0
+         ORDER BY browser",
+    )?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 // ---------------------------------------------------------------------------

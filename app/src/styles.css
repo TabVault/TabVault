@@ -171,7 +171,7 @@ button {
 .screen-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 
 /* ------------------------------------------------------------- controls */
-.field, select, textarea, input[type='text'], input[type='search'], input[type='number'] {
+.field, select, textarea, input[type='text'], input[type='search'], input[type='number'], input[type='password'], input[type='date'] {
   background: var(--panel-2);
   border: 1px solid var(--border);
   color: var(--text);
@@ -386,11 +386,12 @@ input[type='checkbox'] { accent-color: var(--accent); width: 15px; height: 15px;
 .timeline-list { flex: 0 0 340px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
 .timeline-detail { flex: 1; min-width: 0; overflow: auto; }
 
-.snap-row { display: flex; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); cursor: pointer; align-items: baseline; }
+.snap-row { display: flex; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); cursor: pointer; align-items: center; width: 100%; }
 .snap-row:hover { background: var(--panel-2); }
 .snap-row.selected { background: var(--accent-soft); }
 .snap-time { font-weight: 650; font-variant-numeric: tabular-nums; }
 .snap-meta { color: var(--muted); font-size: 11px; margin-left: auto; }
+.snap-row > .badge, .snap-row > .btn { flex: 0 0 auto; }
 
 .site-card { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 .bar { height: 4px; background: var(--panel-3); border-radius: 2px; overflow: hidden; margin-top: 6px; }

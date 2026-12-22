@@ -10,11 +10,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { api, type ClosedTabRow, type ImportBatchRow, type RestoreMode } from '../api';
-import { Favicon, fmtAge, fmtDateTime, fmtMs, sourceLabel, groupColor } from './Shared';
+import { Favicon, fmtAge, fmtDateTime, fmtMs, sourceLabel, groupColor, copyToClipboard, loadStored, storeValue } from './Shared';
 import { notifyRestoreResult } from './restoreFeedback';
 
 type Range = 'all' | '24h' | '7d' | '30d';
 type SourceFilter = '' | 'extension' | 'chromium_snss' | 'firefox_sessionstore' | 'chromium_history' | 'firefox_places' | 'import';
+type SortOrder = 'newest' | 'oldest' | 'title' | 'domain' | 'active';
 
 const RANGE_LABEL: Record<Range, string> = {
   all: 'All time',
@@ -43,6 +44,38 @@ function rangeToFrom(range: Range): number | undefined {
   }
 }
 
+const VIEW_KEY = 'tabvault.recently.view';
+
+interface RecentView {
+  pinnedOnly: boolean;
+  browser: string;
+  source: SourceFilter;
+  range: Range;
+  sort: SortOrder;
+  grouped: boolean;
+  skipOpen: boolean;
+}
+
+function loadRecentView(): RecentView {
+  const raw = loadStored<Record<string, unknown>>(VIEW_KEY, {});
+  const sourceValues = SOURCE_OPTIONS.map((o) => o.value);
+  return {
+    pinnedOnly: raw.pinnedOnly === true,
+    browser: typeof raw.browser === 'string' ? raw.browser : '',
+    source: typeof raw.source === 'string' && sourceValues.includes(raw.source as SourceFilter)
+      ? (raw.source as SourceFilter)
+      : '',
+    range: typeof raw.range === 'string' && ['all', '24h', '7d', '30d'].includes(raw.range)
+      ? (raw.range as Range)
+      : 'all',
+    sort: typeof raw.sort === 'string' && ['newest', 'oldest', 'title', 'domain', 'active'].includes(raw.sort)
+      ? (raw.sort as SortOrder)
+      : 'newest',
+    grouped: raw.grouped === true,
+    skipOpen: raw.skipOpen === true,
+  };
+}
+
 function batchLabel(batch: ImportBatchRow): { title: string; subtitle: string } {
   const file = batch.sourcePath?.split(/[\\/]/).pop();
   const label = sourceLabel(batch.source);
@@ -60,21 +93,24 @@ type ListItem =
   | { type: 'row'; key: string; row: ClosedTabRow };
 
 export default function RecentlyClosed({ notify }: { notify: (msg: string) => void }) {
+  const [initialView] = useState(loadRecentView);
   const [query, setQuery] = useState('');
-  const [pinnedOnly, setPinnedOnly] = useState(false);
-  const [browser, setBrowser] = useState<string | undefined>(undefined);
-  const [source, setSource] = useState<SourceFilter>('');
-  const [range, setRange] = useState<Range>('all');
+  const [pinnedOnly, setPinnedOnly] = useState(initialView.pinnedOnly);
+  const [browser, setBrowser] = useState<string | undefined>(initialView.browser || undefined);
+  const [source, setSource] = useState<SourceFilter>(initialView.source);
+  const [range, setRange] = useState<Range>(initialView.range);
+  const [sort, setSort] = useState<SortOrder>(initialView.sort);
   const [rows, setRows] = useState<ClosedTabRow[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [skipOpen, setSkipOpen] = useState(false);
-  const [grouped, setGrouped] = useState(false);
+  const [skipOpen, setSkipOpen] = useState(initialView.skipOpen);
+  const [grouped, setGrouped] = useState(initialView.grouped);
   const [batches, setBatches] = useState<ImportBatchRow[]>([]);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [limit, setLimit] = useState(1000);
   const parentRef = useRef<HTMLDivElement>(null);
+  const lastSelectedId = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -109,6 +145,18 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
     return () => clearTimeout(t);
   }, [load]);
 
+  useEffect(() => {
+    storeValue(VIEW_KEY, {
+      pinnedOnly,
+      browser: browser ?? '',
+      source,
+      range,
+      sort,
+      grouped,
+      skipOpen,
+    });
+  }, [pinnedOnly, browser, source, range, sort, grouped, skipOpen]);
+
   const [undoing, setUndoing] = useState<number | null>(null);
   const undoBatch = (batch: ImportBatchRow) => {
     if (undoing !== null) return;
@@ -138,15 +186,52 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
     })();
   };
 
+  const sortedRows = useMemo(() => {
+    const copy = [...rows];
+    switch (sort) {
+      case 'oldest':
+        copy.sort((a, b) => a.closedMs - b.closedMs);
+        break;
+      case 'title':
+        copy.sort((a, b) => (a.title || a.domain).localeCompare(b.title || b.domain));
+        break;
+      case 'domain':
+        copy.sort((a, b) => a.domain.localeCompare(b.domain) || b.closedMs - a.closedMs);
+        break;
+      case 'active':
+        copy.sort((a, b) => b.activeMs - a.activeMs || b.closedMs - a.closedMs);
+        break;
+      case 'newest':
+      default:
+        copy.sort((a, b) => b.closedMs - a.closedMs || b.id - a.id);
+        break;
+    }
+    return copy;
+  }, [rows, sort]);
+
+  const hasFilters = Boolean(query.trim()) || pinnedOnly || browser !== undefined || source !== '' || range !== 'all';
+
+  const clearFilters = () => {
+    setQuery('');
+    setPinnedOnly(false);
+    setBrowser(undefined);
+    setSource('');
+    setRange('all');
+    setSort('newest');
+    setGrouped(false);
+    setSkipOpen(false);
+    lastSelectedId.current = null;
+  };
+
   const items = useMemo<ListItem[]>(() => {
     if (!grouped) {
-      return rows.map((row) => ({ type: 'row', key: `r-${row.id}`, row }));
+      return sortedRows.map((row) => ({ type: 'row', key: `r-${row.id}`, row }));
     }
     const batchById = new Map<number, ImportBatchRow>();
     for (const b of batches) batchById.set(b.id, b);
 
     const groups = new Map<number | null, ClosedTabRow[]>();
-    for (const row of rows) {
+    for (const row of sortedRows) {
       const key = row.sourceBatchId ?? null;
       const bucket = groups.get(key);
       if (bucket) bucket.push(row);
@@ -168,7 +253,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
       for (const row of liveRows) out.push({ type: 'row', key: `r-${row.id}`, row });
     }
 
-    const batchIds = [...new Set(rows.map((r) => r.sourceBatchId).filter((v): v is number => v != null))]
+    const batchIds = [...new Set(sortedRows.map((r) => r.sourceBatchId).filter((v): v is number => v != null))]
       .sort((a, b) => (batchById.get(b)?.startedMs ?? 0) - (batchById.get(a)?.startedMs ?? 0));
 
     for (const id of batchIds) {
@@ -189,7 +274,37 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
       for (const row of rowsInBatch) out.push({ type: 'row', key: `r-${row.id}`, row });
     }
     return out;
-  }, [grouped, rows, batches]);
+  }, [grouped, sortedRows, batches]);
+
+  const displayRowIds = useMemo(
+    () =>
+      items
+        .filter((item): item is Extract<ListItem, { type: 'row' }> => item.type === 'row')
+        .map((item) => item.row.id),
+    [items],
+  );
+
+  const selectRangeTo = (id: number) => {
+    const anchor = lastSelectedId.current;
+    if (anchor === null) {
+      toggle(id);
+      lastSelectedId.current = id;
+      return;
+    }
+    const a = displayRowIds.indexOf(anchor);
+    const b = displayRowIds.indexOf(id);
+    if (a === -1 || b === -1) {
+      toggle(id);
+      lastSelectedId.current = id;
+      return;
+    }
+    const [start, end] = a < b ? [a, b] : [b, a];
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (let i = start; i <= end; i++) next.add(displayRowIds[i]);
+      return next;
+    });
+  };
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -207,10 +322,11 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
   }, [focusedIndex]);
 
   const toggleAll = () => {
-    if (selected.size === rows.length) {
+    if (selected.size === sortedRows.length) {
+      lastSelectedId.current = null;
       setSelected(new Set());
     } else {
-      setSelected(new Set(rows.map((r) => r.id)));
+      setSelected(new Set(sortedRows.map((r) => r.id)));
     }
   };
 
@@ -223,10 +339,14 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
     });
   };
 
+  const confirmBulkOpen = (count: number) =>
+    count <= 20 || window.confirm(`Open ${count} tabs in your browser?`);
+
   const restoreMode = (newWindow: boolean): RestoreMode => ({ newWindow, skipOpen });
 
   const restoreSelected = (newWindow: boolean) => {
     if (selected.size === 0) return;
+    if (!confirmBulkOpen(selected.size)) return;
     void notifyRestoreResult(notify, api.restoreTabs([...selected], restoreMode(newWindow)), selected.size);
   };
 
@@ -234,15 +354,60 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
     void notifyRestoreResult(notify, api.restoreTabs([row.id], restoreMode(newWindow)), 1);
   };
 
-  const restoreWindowOf = (row: ClosedTabRow) => {
+  const restoreWindowOf = (row: ClosedTabRow, newWindow: boolean) => {
     if (row.windowEventId == null) return;
-    void notifyRestoreResult(notify, api.restoreWindow(row.windowEventId, restoreMode(true)));
+    const windowEventId = row.windowEventId;
+    void (async () => {
+      try {
+        const tabs = await api.closedWindowTabs(windowEventId);
+        if (tabs.length === 0) {
+          notify('That window has no recorded tabs to restore.');
+          return;
+        }
+        if (!confirmBulkOpen(tabs.length)) return;
+        void notifyRestoreResult(
+          notify,
+          api.restoreWindow(windowEventId, restoreMode(newWindow)),
+          tabs.length,
+        );
+      } catch (e) {
+        notify(`Could not restore that window: ${String(e)}`);
+      }
+    })();
   };
 
   const restoreAllPinned = () => {
-    const ids = rows.filter((r) => r.pinned).map((r) => r.id);
+    const ids = sortedRows.filter((r) => r.pinned).map((r) => r.id);
     if (ids.length === 0) return;
+    if (!confirmBulkOpen(ids.length)) return;
     void notifyRestoreResult(notify, api.restoreTabs(ids, restoreMode(true)), ids.length);
+  };
+
+  const restoreAllVisible = () => {
+    const ids = sortedRows.map((r) => r.id);
+    if (ids.length === 0) return;
+    if (!confirmBulkOpen(ids.length)) return;
+    void notifyRestoreResult(notify, api.restoreTabs(ids, restoreMode(true)), ids.length);
+  };
+
+  const openRow = (row: ClosedTabRow) => {
+    void api.openUrl(row.url)
+      .then(() => notify('Opened in your browser.'))
+      .catch((e) => notify(`Could not open URL: ${String(e)}`));
+  };
+
+  const copyRowUrl = (row: ClosedTabRow) => {
+    void copyToClipboard(row.url)
+      .then(() => notify('URL copied to the clipboard.'))
+      .catch((e) => notify(`Could not copy URL: ${String(e)}`));
+  };
+
+  const copySelectedUrls = () => {
+    const urls = sortedRows.filter((r) => selected.has(r.id)).map((r) => r.url);
+    if (urls.length === 0) return;
+    void copyToClipboard(urls.join('\n'))
+      .then(() => notify(`Copied ${urls.length} URL${urls.length === 1 ? '' : 's'} to the clipboard.`))
+      .catch((e) => notify(`Could not copy URLs: ${String(e)}`));
   };
 
   const onListKeyDown = (e: React.KeyboardEvent) => {
@@ -272,6 +437,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
       const item = items[focusedIndex];
       if (item?.type === 'row') {
         e.preventDefault();
+        lastSelectedId.current = item.row.id;
         toggle(item.row.id);
       }
     } else if (e.key === 'Enter' && focusedIndex !== null) {
@@ -281,6 +447,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
         restoreOne(item.row, false);
       }
     } else if (e.key === 'Escape') {
+      lastSelectedId.current = null;
       setSelected(new Set());
     }
   };
@@ -316,9 +483,17 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
             className="chip"
             title="Re-open every pinned tab currently shown in one new window, pinned"
             onClick={restoreAllPinned}
-            disabled={!rows.some((r) => r.pinned)}
+            disabled={!sortedRows.some((r) => r.pinned)}
           >
-            📌 Restore all pinned ({rows.filter((r) => r.pinned).length})
+            📌 Restore all pinned ({sortedRows.filter((r) => r.pinned).length})
+          </button>
+          <button
+            className="btn small"
+            title="Re-open every tab currently visible in one new window"
+            onClick={restoreAllVisible}
+            disabled={sortedRows.length === 0}
+          >
+            Restore all visible ({sortedRows.length})
           </button>
           <button
             className={`chip ${grouped ? 'active' : ''}`}
@@ -334,6 +509,13 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
                 Restore {selected.size} in new window
               </button>
               <button className="btn" onClick={() => void restoreSelected(false)}>Restore here</button>
+              <button
+                className="btn small"
+                title="Copy the URLs of the selected tabs, one per line"
+                onClick={copySelectedUrls}
+              >
+                Copy URLs
+              </button>
             </>
           )}
         </div>
@@ -366,9 +548,21 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
         <select value={source} onChange={(e) => setSource(e.target.value as SourceFilter)} aria-label="Source">
           {SOURCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
-        {rows.length > 0 && (
+        <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)} aria-label="Sort order">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="title">Title A–Z</option>
+          <option value="domain">Domain A–Z</option>
+          <option value="active">Most active time</option>
+        </select>
+        {hasFilters && (
+          <button className="btn small" title="Reset search, filters, sort, grouping and restore options" onClick={clearFilters}>
+            Clear filters
+          </button>
+        )}
+        {sortedRows.length > 0 && (
           <button className="btn small" onClick={toggleAll}>
-            {selected.size === rows.length ? 'Clear selection' : 'Select all'}
+            {selected.size === sortedRows.length ? 'Clear selection' : 'Select all'}
           </button>
         )}
       </div>
@@ -381,12 +575,21 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
         tabIndex={0}
         onKeyDown={onListKeyDown}
       >
-        {rows.length === 0 && !loading ? (
+        {sortedRows.length === 0 && !loading ? (
           <div className="empty">
-            <h3>Nothing here yet</h3>
+            <h3>{hasFilters ? 'No tabs match these filters' : 'Nothing here yet'}</h3>
             <p>
-              Once the TabVault extension is running, every closed tab lands here — URL, title, pinned state,
-              groups and all. <span className="kbd">Ctrl+K</span> searches your entire history.
+              {hasFilters ? (
+                <>
+                  Try a different search or date range.{' '}
+                  <button className="btn small" onClick={clearFilters}>Clear filters</button>
+                </>
+              ) : (
+                <>
+                  Once the TabVault extension is running, every closed tab lands here — URL, title, pinned state,
+                  groups and all. <span className="kbd">Ctrl+K</span> searches your entire history.
+                </>
+              )}
             </p>
           </div>
         ) : (
@@ -452,7 +655,16 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
                   <input
                     type="checkbox"
                     checked={isSelected}
-                    onChange={() => toggle(row.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => {
+                      const native = e.nativeEvent as MouseEvent;
+                      if (native.shiftKey) {
+                        selectRangeTo(row.id);
+                      } else {
+                        lastSelectedId.current = row.id;
+                        toggle(row.id);
+                      }
+                    }}
                     aria-label={`Select ${row.title}`}
                     tabIndex={-1}
                   />
@@ -478,10 +690,25 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
                     </div>
                   </div>
                   <div className="row-actions">
+                    <button className="btn small" title="Open this URL in your default browser" onClick={() => openRow(row)}>Open</button>
+                    <button className="btn small" title="Copy this URL to the clipboard" onClick={() => copyRowUrl(row)}>Copy</button>
                     {row.partOfClosedWindow && row.windowEventId != null && (
-                      <button className="btn small" title="Re-open the whole window these tabs closed with" onClick={() => void restoreWindowOf(row)}>
-                        Restore window
-                      </button>
+                      <>
+                        <button
+                          className="btn small"
+                          title="Re-open the whole window these tabs closed with in a new window"
+                          onClick={() => restoreWindowOf(row, true)}
+                        >
+                          Restore window
+                        </button>
+                        <button
+                          className="btn small"
+                          title="Re-open the whole window these tabs closed with in the current window"
+                          onClick={() => restoreWindowOf(row, false)}
+                        >
+                          Window here
+                        </button>
+                      </>
                     )}
                     <button className="btn small primary" onClick={() => void restoreOne(row, false)}>Restore</button>
                   </div>

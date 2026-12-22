@@ -85,6 +85,34 @@ export interface SnapshotRow {
   droppedCount: number;
 }
 
+export interface SnapshotTabHit {
+  snapshotId: number;
+  takenMs: number;
+  browser: string;
+  profile: string;
+  tabCount: number;
+  windowCount: number;
+  droppedCount: number;
+  reason: string;
+  recoveryPoint: boolean;
+  windowId: string;
+  tabIndex: number;
+  url: string;
+  title: string;
+  favicon: string | null;
+  pinned: boolean;
+  groupName: string | null;
+  groupColor: string | null;
+}
+
+export interface TimelineChange {
+  snapshotId: number;
+  previousSnapshotId: number;
+  added: number;
+  removed: number;
+  changed: number;
+}
+
 export interface TabRecord {
   url: string;
   title: string;
@@ -172,6 +200,9 @@ export interface Settings {
   notifyOnMassClose: boolean;
   massCloseTabThreshold: number;
   massCloseWindowSecs: number;
+  portableFolder: string;
+  portableScheduleWeekly: boolean;
+  portableKeep: number;
 }
 
 export interface RestoreMode {
@@ -300,6 +331,99 @@ export interface RestoreBackupOutcome {
   encrypted: boolean;
 }
 
+export interface PortableBundleInfo {
+  path: string;
+  name: string;
+  createdMs: number;
+  encrypted: boolean;
+  hasDpapiKey: boolean;
+  hasPassphraseKey: boolean;
+  databaseSize: number;
+  valid: boolean;
+}
+
+export interface PortableBundleOutcome {
+  path: string;
+  encrypted: boolean;
+  passphraseProtected: boolean;
+}
+
+export interface LastRestoreInfo {
+  available: boolean;
+  restoredFrom: string;
+  safetyBackup: string;
+  takenMs: number;
+  safetyExists: boolean;
+}
+
+export interface BackupVerification {
+  path: string;
+  readable: boolean;
+  encrypted: boolean;
+  integrityOk: boolean;
+  messages: string[];
+}
+
+export interface BackupPreview {
+  path: string;
+  name: string;
+  readable: boolean;
+  encrypted: boolean;
+  snapshots: number;
+  snapshotTabs: number;
+  closedTabs: number;
+  closedWindows: number;
+  schemaVersion: number;
+  error: string;
+}
+
+export interface PortableScheduleStatus {
+  enabled: boolean;
+  keep: number;
+  hasPassphrase: boolean;
+  lastRunMs: number;
+  nextRunMs: number;
+  lastError: string;
+  lastBundle: string;
+  folder: string;
+}
+
+export interface PortableBundleVerification {
+  path: string;
+  manifestOk: boolean;
+  checksumOk: boolean;
+  readable: boolean;
+  encrypted: boolean;
+  messages: string[];
+}
+
+export interface VaultDiagnostics {
+  vaultPath: string;
+  diskUsageBytes: number;
+  fileSizeBytes: number;
+  pageCount: number;
+  pageSize: number;
+  journalMode: string;
+  schemaVersion: number;
+  encrypted: boolean;
+  snapshots: number;
+  closedTabs: number;
+  closedWindows: number;
+  pinnedSites: number;
+  importBatches: number;
+  integrityOk: boolean;
+  integrityMessages: string[];
+  lastRetentionMs: number;
+  lastBackupMs: number;
+  lastVacuumMs: number;
+}
+
+export interface VacuumOutcome {
+  beforeBytes: number;
+  afterBytes: number;
+  freedBytes: number;
+}
+
 export const api = {
   dashboard: () => invoke<DashboardStats>('dashboard'),
   browserProfiles: () => invoke<BrowserProfileRow[]>('browser_profiles'),
@@ -320,13 +444,21 @@ export const api = {
   snapshotDetail: (snapshotId: number) => invoke<BrowserSnapshot | null>('snapshot_detail', { snapshotId }),
   compareSnapshots: (beforeId: number, afterId: number) =>
     invoke<SnapshotComparison>('compare_snapshots', { beforeId, afterId }),
+  exportComparison: (beforeId: number, afterId: number, format: 'html' | 'json') =>
+    invoke<string>('export_comparison', { beforeId, afterId, format }),
+  searchSnapshots: (query: string, limit = 200) =>
+    invoke<SnapshotTabHit[]>('search_snapshots', { query, limit }),
+  timelineChanges: (snapshotIds: number[]) =>
+    invoke<TimelineChange[]>('timeline_changes', { snapshotIds }),
   restoreSnapshotWindow: (snapshotId: number, windowId: string, mode: RestoreMode) =>
     invoke<number>('restore_snapshot_window', { snapshotId, windowId, mode }),
   restoreSnapshotTab: (snapshotId: number, windowId: string, tabIndex: number, mode: RestoreMode) =>
     invoke<number>('restore_snapshot_tab', { snapshotId, windowId, tabIndex, mode }),
-  topSites: (window: 'day' | 'week' | 'month' | 'all', metric: 'count' | 'active', limit = 30) =>
-    invoke<SiteStatRow[]>('top_sites', { window, metric, limit }),
-  activityByDay: (days = 30) => invoke<DayActivity[]>('activity_by_day', { days }),
+  topSites: (window: 'day' | 'week' | 'month' | 'all', metric: 'count' | 'active', limit = 30, browser?: string) =>
+    invoke<SiteStatRow[]>('top_sites', { window, metric, limit, browser }),
+  activityByDay: (days = 30, browser?: string) =>
+    invoke<DayActivity[]>('activity_by_day', { days, browser }),
+  statBrowsers: () => invoke<string[]>('stat_browsers'),
   pinnedVault: (browser?: string) => invoke<PinnedSiteRow[]>('pinned_vault', { browser }),
   repinAll: (mode: RestoreMode, scope: 'current' | 'all' = 'current') => invoke<number>('repin_all', { mode, scope }),
   restorePinnedSite: (id: number, mode: RestoreMode) => invoke<number>('restore_pinned_site', { id, mode }),
@@ -340,10 +472,37 @@ export const api = {
   backupNow: () => invoke<string>('backup_now'),
   listBackups: () => invoke<BackupInfo[]>('list_backups'),
   restoreBackup: (path: string) => invoke<RestoreBackupOutcome>('restore_backup', { path }),
+  lastRestoreInfo: () => invoke<LastRestoreInfo>('last_restore_info'),
+  undoLastRestore: () => invoke<RestoreBackupOutcome>('undo_last_restore'),
+  verifyBackup: (path: string) => invoke<BackupVerification>('verify_backup', { path }),
+  previewBackup: (path: string) => invoke<BackupPreview>('preview_backup', { path }),
+  deleteBackup: (path: string) => invoke<void>('delete_backup', { path }),
+  openBackupsFolder: () => invoke<void>('open_backups_folder'),
+  listPortableBundles: () => invoke<PortableBundleInfo[]>('list_portable_bundles'),
+  exportPortableBundle: (passphrase: string) =>
+    invoke<PortableBundleOutcome>('export_portable_bundle', { passphrase }),
+  importPortableBundle: (path: string, passphrase: string | null, asPlaintext: boolean) =>
+    invoke<RestoreBackupOutcome>('import_portable_bundle', { path, passphrase, asPlaintext }),
+  importPortableBundleFrom: (path: string, passphrase: string | null, asPlaintext: boolean) =>
+    invoke<RestoreBackupOutcome>('import_portable_bundle_from', { path, passphrase, asPlaintext }),
+  portableScheduleStatus: () => invoke<PortableScheduleStatus>('portable_schedule_status'),
+  setPortableSchedule: (enabled: boolean, keep: number, passphrase: string | null) =>
+    invoke<PortableScheduleStatus>('set_portable_schedule', { enabled, keep, passphrase }),
+  runPortableBundleNow: () => invoke<PortableBundleOutcome>('run_portable_bundle_now'),
+  clearPortablePassphrase: () => invoke<PortableScheduleStatus>('clear_portable_passphrase'),
+  openPortableFolder: () => invoke<string>('open_portable_folder'),
+  verifyPortableBundle: (path: string) => invoke<PortableBundleVerification>('verify_portable_bundle', { path }),
+  deletePortableBundle: (path: string) => invoke<void>('delete_portable_bundle', { path }),
+  diagnostics: () => invoke<VaultDiagnostics>('diagnostics'),
+  vacuumDatabase: () => invoke<VacuumOutcome>('vacuum_database'),
+  exportCsv: () => invoke<string>('export_csv'),
+  exportSnapshotsCsv: () => invoke<string>('export_snapshots_csv'),
   importBatches: () => invoke<ImportBatchRow[]>('import_batches'),
   importBatchCounts: (batchId: number) => invoke<ImportBatchCounts>('import_batch_counts', { batchId }),
   undoImportBatch: (batchId: number) => invoke<ImportBatchCounts>('undo_import_batch', { batchId }),
   openDataFolder: () => invoke<void>('open_data_folder'),
+  openFolder: (path: string) => invoke<void>('open_folder', { path }),
+  pickFolder: (title?: string) => invoke<string | null>('pick_folder', { title }),
   openUrl: (url: string) => invoke<void>('open_url', { url }),
   setEncryption: (enable: boolean) => invoke<boolean>('set_encryption', { enable }),
   exportJson: () => invoke<string>('export_json'),

@@ -310,6 +310,13 @@ pub struct Settings {
     pub mass_close_tab_threshold: u32,
     /// The sliding window for mass-close detection.
     pub mass_close_window_secs: u32,
+    /// Custom folder for portable backup bundles. Empty means the default
+    /// `%APPDATA%\TabVault\backups\portable`.
+    pub portable_folder: String,
+    /// Create a portable backup bundle automatically once a week.
+    pub portable_schedule_weekly: bool,
+    /// How many portable bundle folders to keep when rotating.
+    pub portable_keep: u32,
 }
 
 impl Default for Settings {
@@ -332,6 +339,9 @@ impl Default for Settings {
             notify_on_mass_close: true,
             mass_close_tab_threshold: 5,
             mass_close_window_secs: 5,
+            portable_folder: String::new(),
+            portable_schedule_weekly: false,
+            portable_keep: 8,
         }
     }
 }
@@ -347,6 +357,13 @@ impl Settings {
         self.backup_keep = self.backup_keep.clamp(1, 365);
         self.mass_close_tab_threshold = self.mass_close_tab_threshold.clamp(2, 500);
         self.mass_close_window_secs = self.mass_close_window_secs.clamp(1, 120);
+        self.portable_keep = self.portable_keep.clamp(1, 365);
+        self.portable_folder = self
+            .portable_folder
+            .trim()
+            .chars()
+            .take(1024)
+            .collect();
         if !matches!(self.theme.as_str(), "dark" | "light" | "system") {
             self.theme = "system".to_string();
         }
@@ -444,5 +461,26 @@ mod tests {
             serde_json::from_str(r#"{"captureIntervalSecs":30,"futureField":true}"#).unwrap();
         assert_eq!(back.capture_interval_secs, 30);
         assert_eq!(back.retention_hourly_days, 30);
+    }
+
+    #[test]
+    fn portable_settings_sanitize_and_roundtrip() {
+        let mut s = Settings {
+            portable_folder: "  C:\\Temp\\bundles  ".into(),
+            portable_schedule_weekly: true,
+            portable_keep: 0,
+            ..Default::default()
+        };
+        s.sanitize();
+        assert_eq!(s.portable_folder, "C:\\Temp\\bundles");
+        assert_eq!(s.portable_keep, 1);
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(s, back);
+        // Older settings documents without the portable fields keep defaults.
+        let legacy: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(legacy.portable_folder, "");
+        assert!(!legacy.portable_schedule_weekly);
+        assert_eq!(legacy.portable_keep, 8);
     }
 }

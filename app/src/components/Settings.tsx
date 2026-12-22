@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   api,
+  type AuditEntry,
   type BackupInfo,
   type BackupPreview,
   type LastRestoreInfo,
@@ -23,6 +24,16 @@ function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function auditActionLabel(action: string): string {
+  switch (action) {
+    case 'restore_backup': return 'Restore backup';
+    case 'undo_restore': return 'Undo last restore';
+    case 'portable_import': return 'Import portable bundle';
+    case 'portable_import_plaintext': return 'Import portable bundle as plaintext';
+    default: return action;
+  }
 }
 
 export default function Settings({
@@ -60,6 +71,9 @@ export default function Settings({
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [vacuuming, setVacuuming] = useState(false);
   const [csvExporting, setCsvExporting] = useState<CsvExport | null>(null);
+  const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(true);
+  const [auditExporting, setAuditExporting] = useState(false);
 
   const loadBackups = useCallback(async () => {
     setBackupsLoading(true);
@@ -101,6 +115,17 @@ export default function Settings({
     }
   }, []);
 
+  const loadAudit = useCallback(async () => {
+    setAuditLoading(true);
+    try {
+      setAuditLog(await api.auditLog());
+    } catch {
+      setAuditLog([]);
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void api.settingsGet()
@@ -125,10 +150,11 @@ export default function Settings({
     void loadPortable();
     void loadRestoreInfo();
     void loadSchedule();
+    void loadAudit();
     return () => {
       cancelled = true;
     };
-  }, [notify, loadBackups, loadPortable, loadRestoreInfo, loadSchedule]);
+  }, [notify, loadBackups, loadPortable, loadRestoreInfo, loadSchedule, loadAudit]);
 
   const shownBackups = useMemo(() => {
     const q = backupQuery.trim().toLowerCase();
@@ -214,7 +240,7 @@ export default function Settings({
           onChanged?.(current);
         }
         setBackupPreview(null);
-        await Promise.all([loadBackups(), loadRestoreInfo(), loadSchedule()]);
+        await Promise.all([loadBackups(), loadRestoreInfo(), loadSchedule(), loadAudit()]);
         refreshPreview();
       } catch (e) {
         notify(`Restore failed: ${String(e)}`);
@@ -277,7 +303,7 @@ export default function Settings({
           setPortableFolder(current.portableFolder);
           onChanged?.(current);
         }
-        await Promise.all([loadBackups(), loadPortable(), loadRestoreInfo(), loadSchedule()]);
+        await Promise.all([loadBackups(), loadPortable(), loadRestoreInfo(), loadSchedule(), loadAudit()]);
         refreshPreview();
       } catch (e) {
         notify(`Portable import failed: ${String(e)}`);
@@ -327,7 +353,7 @@ export default function Settings({
           setPortableFolder(current.portableFolder);
           onChanged?.(current);
         }
-        await Promise.all([loadBackups(), loadPortable(), loadRestoreInfo(), loadSchedule()]);
+        await Promise.all([loadBackups(), loadPortable(), loadRestoreInfo(), loadSchedule(), loadAudit()]);
         refreshPreview();
       } catch (e) {
         notify(`Portable import failed: ${String(e)}`);
@@ -335,6 +361,26 @@ export default function Settings({
         setPortableWorking(null);
       }
     })();
+  };
+
+  const clearAudit = () => {
+    if (auditLog.length === 0) return;
+    if (!window.confirm('Clear the restore and undo log?\n\nThis removes the local audit entries only; backups and vault data are untouched.')) return;
+    void api.clearAuditLog()
+      .then(async () => {
+        await loadAudit();
+        notify('Restore and undo log cleared.');
+      })
+      .catch((e) => notify(`Could not clear the audit log: ${String(e)}`));
+  };
+
+  const exportAudit = () => {
+    if (auditExporting) return;
+    setAuditExporting(true);
+    void api.exportAuditLog()
+      .then((path) => notify(`Audit log exported to ${path}`))
+      .catch((e) => notify(`Could not export the audit log: ${String(e)}`))
+      .finally(() => setAuditExporting(false));
   };
 
   const update = (patch: Partial<SettingsData>) => {
@@ -396,7 +442,7 @@ export default function Settings({
           setPortableFolder(current.portableFolder);
           onChanged?.(current);
         }
-        await Promise.all([loadBackups(), loadPortable(), loadRestoreInfo(), loadSchedule()]);
+        await Promise.all([loadBackups(), loadPortable(), loadRestoreInfo(), loadSchedule(), loadAudit()]);
         refreshPreview();
       } catch (e) {
         notify(`Undo failed: ${String(e)}`);
@@ -1437,6 +1483,32 @@ export default function Settings({
             Integrity check, file stats and row counts, computed locally from the open vault.
             Nothing here is uploaded. Optimize reclaims space after large imports or deletions.
           </div>
+          <div className="form-row">
+            <div>
+              <div className="label">Daily scheduled integrity check</div>
+              <div className="help">Runs read-only PRAGMA integrity_check once a day on the hourly maintenance tick; failures appear here as warnings.</div>
+            </div>
+            <button
+              className={`chip ${settings.maintenanceIntegrityDaily ? 'active' : ''}`}
+              aria-pressed={settings.maintenanceIntegrityDaily}
+              onClick={() => update({ maintenanceIntegrityDaily: !settings.maintenanceIntegrityDaily })}
+            >
+              {settings.maintenanceIntegrityDaily ? 'Daily — on' : 'Daily — off'}
+            </button>
+          </div>
+          <div className="form-row">
+            <div>
+              <div className="label">Weekly scheduled optimize (VACUUM)</div>
+              <div className="help">Rebuilds the vault once a week on the maintenance tick when the integrity check is not failing.</div>
+            </div>
+            <button
+              className={`chip ${settings.maintenanceVacuumWeekly ? 'active' : ''}`}
+              aria-pressed={settings.maintenanceVacuumWeekly}
+              onClick={() => update({ maintenanceVacuumWeekly: !settings.maintenanceVacuumWeekly })}
+            >
+              {settings.maintenanceVacuumWeekly ? 'Weekly — on' : 'Weekly — off'}
+            </button>
+          </div>
           {!diagnostics ? (
             <div className="muted" style={{ fontSize: 12 }}>
               Run diagnostics to check the vault's integrity and see where its space goes.
@@ -1459,6 +1531,18 @@ export default function Settings({
                   ['Last retention', diagnostics.lastRetentionMs ? fmtDateTime(diagnostics.lastRetentionMs) : 'never'],
                   ['Last backup', diagnostics.lastBackupMs ? fmtDateTime(diagnostics.lastBackupMs) : 'never'],
                   ['Last optimize', diagnostics.lastVacuumMs ? fmtDateTime(diagnostics.lastVacuumMs) : 'never'],
+                  [
+                    'Scheduled integrity',
+                    diagnostics.lastMaintenanceIntegrityMs
+                      ? `${diagnostics.lastMaintenanceIntegrityOk ? 'OK' : 'Failed'} · ${fmtDateTime(diagnostics.lastMaintenanceIntegrityMs)}`
+                      : (diagnostics.maintenanceIntegrityDaily ? 'due next tick' : 'never'),
+                  ],
+                  [
+                    'Scheduled optimize',
+                    diagnostics.lastMaintenanceVacuumMs
+                      ? `${diagnostics.lastMaintenanceVacuumOk ? 'OK' : 'Failed'} · ${fmtDateTime(diagnostics.lastMaintenanceVacuumMs)}`
+                      : (diagnostics.maintenanceVacuumWeekly ? 'due next tick' : 'never'),
+                  ],
                 ] as [string, string][]).map(([label, value]) => (
                   <div
                     key={label}
@@ -1490,6 +1574,75 @@ export default function Settings({
                   ))}
                 </ul>
               )}
+              {diagnostics.lastMaintenanceIntegrityMs > 0 && !diagnostics.lastMaintenanceIntegrityOk && (
+                <div className="help" style={{ color: 'var(--warn)', marginTop: 8 }}>
+                  Scheduled integrity check {fmtDateTime(diagnostics.lastMaintenanceIntegrityMs)}:{' '}
+                  {diagnostics.lastMaintenanceIntegrityMessage || 'failed'}
+                </div>
+              )}
+              {diagnostics.lastMaintenanceVacuumMs > 0 && !diagnostics.lastMaintenanceVacuumOk && (
+                <div className="help" style={{ color: 'var(--warn)', marginTop: 4 }}>
+                  Scheduled optimize {fmtDateTime(diagnostics.lastMaintenanceVacuumMs)}:{' '}
+                  {diagnostics.lastMaintenanceVacuumError || 'failed'}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>Restore &amp; undo log</h2>
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn small" disabled={auditLoading} onClick={() => void loadAudit()}>
+                {auditLoading ? 'Loading…' : 'Refresh'}
+              </button>
+              <button className="btn small" disabled={auditExporting} onClick={exportAudit}>
+                {auditExporting ? 'Exporting…' : 'Export JSON'}
+              </button>
+              <button className="btn small" disabled={auditLog.length === 0} onClick={clearAudit}>
+                Clear log
+              </button>
+            </div>
+          </div>
+          <div className="help" style={{ marginBottom: 10 }}>
+            Local history of backup restores, portable imports and undos (newest first, up to 100 entries).
+            Stored in the vault settings; nothing leaves this machine.
+          </div>
+          {auditLog.length === 0 ? (
+            <div className="muted" style={{ fontSize: 12 }}>
+              {auditLoading ? 'Loading…' : 'No restore or import activity recorded yet.'}
+            </div>
+          ) : (
+            <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+              {auditLog.map((entry, index) => (
+                <div key={`${entry.atMs}-${index}`} className="row" style={{ padding: '8px 4px', minHeight: 0 }}>
+                  <div className="row-text" style={{ flex: 1, minWidth: 0 }}>
+                    <div className="row-title" style={{ fontSize: 12.5 }}>
+                      {auditActionLabel(entry.action)}
+                      {entry.source && (
+                        <>
+                          {' · '}
+                          <span style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>
+                            {entry.source.split(/[\\/]/).pop()}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="row-meta">
+                      <span>{fmtDateTime(entry.atMs)}</span>
+                      {entry.ok ? <span className="badge source">ok</span> : <span className="badge low">failed</span>}
+                      {entry.encrypted && <span className="badge">encrypted</span>}
+                      {entry.safetyBackup && (
+                        <span title={entry.safetyBackup}>
+                          safety: {entry.safetyBackup.split(/[\\/]/).pop()}
+                        </span>
+                      )}
+                      {entry.message && entry.message !== 'completed' && <span>{entry.message}</span>}
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </section>

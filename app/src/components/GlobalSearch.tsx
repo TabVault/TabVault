@@ -2,22 +2,54 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api, type SearchHit } from '../api';
-import { Favicon, fmtAge, loadStored, storeValue } from './Shared';
+import { Favicon, fmtAge, loadStored, storeValue, useFocusTrap } from './Shared';
 
 const RECENTS_KEY = 'tabvault.recentSearches';
+const SAVED_KEY = 'tabvault.savedSearches';
+
+type SearchKind = 'all' | 'pinned' | 'closed' | 'visited';
+
+interface SavedSearch {
+  name: string;
+  query: string;
+  kind: SearchKind;
+}
+
+function loadSavedSearches(): SavedSearch[] {
+  const stored = loadStored<unknown>(SAVED_KEY, []);
+  if (!Array.isArray(stored)) return [];
+  const out: SavedSearch[] = [];
+  for (const item of stored) {
+    if (typeof item !== 'object' || item === null) continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    const query = typeof rec.query === 'string' ? rec.query.trim() : '';
+    if (!name || !query) continue;
+    const kind: SearchKind =
+      rec.kind === 'pinned' ? 'pinned' :
+      rec.kind === 'closed' ? 'closed' :
+      rec.kind === 'visited' ? 'visited' : 'all';
+    out.push({ name: name.slice(0, 60), query: query.slice(0, 300), kind });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
 
 export default function GlobalSearch({ open, onClose, notify }: { open: boolean; onClose: () => void; notify: (msg: string) => void }) {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [index, setIndex] = useState(0);
-  const [kindFilter, setKindFilter] = useState<'all' | 'pinned' | 'closed' | 'visited'>('all');
+  const [kindFilter, setKindFilter] = useState<SearchKind>('all');
   const [recents, setRecents] = useState<string[]>(() => {
     const stored = loadStored<string[]>(RECENTS_KEY, []);
     return Array.isArray(stored)
       ? stored.filter((item) => typeof item === 'string' && item.trim().length > 0).slice(0, 8)
       : [];
   });
+  const [saved, setSaved] = useState<SavedSearch[]>(loadSavedSearches);
   const inputRef = useRef<HTMLInputElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, boxRef, onClose);
 
   const rememberQuery = (value: string) => {
     const trimmed = value.trim();
@@ -32,6 +64,42 @@ export default function GlobalSearch({ open, onClose, notify }: { open: boolean;
   const clearRecents = () => {
     setRecents([]);
     storeValue(RECENTS_KEY, []);
+  };
+
+  const persistSaved = (next: SavedSearch[]) => {
+    setSaved(next);
+    storeValue(SAVED_KEY, next);
+  };
+
+  const saveCurrentSearch = () => {
+    const q = query.trim();
+    if (!q) return;
+    const name = window.prompt('Name this saved search:', q.slice(0, 40))?.trim();
+    if (!name) return;
+    const entry: SavedSearch = { name: name.slice(0, 60), query: q.slice(0, 300), kind: kindFilter };
+    const next = [
+      entry,
+      ...saved.filter((item) => item.name.toLowerCase() !== entry.name.toLowerCase()),
+    ].slice(0, 20);
+    persistSaved(next);
+    notify(`Saved search “${entry.name}”.`);
+  };
+
+  const renameSavedSearch = (item: SavedSearch) => {
+    const name = window.prompt('Rename saved search:', item.name)?.trim();
+    if (!name || name === item.name) return;
+    const next = saved.map((entry) =>
+      entry.name === item.name && entry.query === item.query
+        ? { ...entry, name: name.slice(0, 60) }
+        : entry,
+    );
+    persistSaved(next);
+    notify('Saved search renamed.');
+  };
+
+  const deleteSavedSearch = (item: SavedSearch) => {
+    persistSaved(saved.filter((entry) => !(entry.name === item.name && entry.query === item.query)));
+    notify('Saved search deleted.');
   };
 
   useEffect(() => {
@@ -93,14 +161,18 @@ export default function GlobalSearch({ open, onClose, notify }: { open: boolean;
       activate(shownHits[index]);
     } else if (e.key === 'Enter' && query.trim()) {
       rememberQuery(query);
-    } else if (e.key === 'Escape') {
-      onClose();
     }
   };
 
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label="Global search" onClick={onClose}>
-      <div className="search-box" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={boxRef}
+        tabIndex={-1}
+        className="search-box"
+        style={{ outline: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <input
           ref={inputRef}
           type="text"
@@ -112,6 +184,20 @@ export default function GlobalSearch({ open, onClose, notify }: { open: boolean;
           autoComplete="off"
           spellCheck={false}
         />
+        {query.trim() && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 14px', borderBottom: '1px solid var(--border)' }}>
+            <span className="muted" style={{ fontSize: 11.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Searching “{query.trim()}”{kindFilter !== 'all' ? ` · ${kindFilter} only` : ''}
+            </span>
+            <button
+              className="btn small"
+              title="Save this query and filter under a name"
+              onClick={saveCurrentSearch}
+            >
+              Save search…
+            </button>
+          </div>
+        )}
         <div className="search-results" role="listbox">
           {hits.length > 0 && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: '8px 14px', borderBottom: '1px solid var(--border)' }}>
@@ -137,25 +223,58 @@ export default function GlobalSearch({ open, onClose, notify }: { open: boolean;
           )}
           {shownHits.length === 0 && (
             <div className="empty" style={{ padding: 30 }}>
-              {!query.trim() && recents.length > 0 ? (
+              {!query.trim() ? (
                 <>
                   <p>Type to search everything you have ever visited.</p>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    {recents.map((item) => (
-                      <button key={item} className="chip" onClick={() => setQuery(item)}>
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                  <button className="btn small" onClick={clearRecents}>Clear recent searches</button>
+                  {saved.length > 0 && (
+                    <div style={{ width: '100%', maxWidth: 560 }}>
+                      <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>
+                        Saved searches
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {saved.map((item) => (
+                          <div
+                            key={`${item.name}:${item.query}`}
+                            style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap' }}
+                          >
+                            <button
+                              className="chip"
+                              title={`Search “${item.query}”${item.kind !== 'all' ? ` (${item.kind})` : ''}`}
+                              onClick={() => {
+                                setQuery(item.query);
+                                setKindFilter(item.kind);
+                              }}
+                            >
+                              {item.name}
+                            </button>
+                            <button className="btn small" onClick={() => renameSavedSearch(item)}>Rename</button>
+                            <button className="btn small" onClick={() => deleteSavedSearch(item)}>Delete</button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {recents.length > 0 && (
+                    <>
+                      <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.06em', marginTop: 8 }}>
+                        Recent searches
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+                        {recents.map((item) => (
+                          <button key={item} className="chip" onClick={() => setQuery(item)}>
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                      <button className="btn small" onClick={clearRecents}>Clear recent searches</button>
+                    </>
+                  )}
                 </>
               ) : (
                 <p>
-                  {query.trim()
-                    ? kindFilter === 'all'
-                      ? 'No matches. (Search matches titles, domains and URL words.)'
-                      : 'No matches with this filter — try All.'
-                    : 'Type to search everything you have ever visited.'}
+                  {kindFilter === 'all'
+                    ? 'No matches. (Search matches titles, domains and URL words.)'
+                    : 'No matches with this filter — try All.'}
                 </p>
               )}
             </div>

@@ -10,8 +10,8 @@ organized by area and numbered 1–500 so items can be referenced individually.
   `cd app && npm run typecheck && npm run build` to verify).
 - ◻ — planned / backlog; concrete enough to implement without further design.
 
-**Current count:** 94 of the 500 register items are marked implemented (in
-addition to the 20 new features listed below); the remaining 406 are concrete
+**Current count:** 101 of the 500 register items are marked implemented (in
+addition to the 20 new features listed below); the remaining 399 are concrete
 backlog items, not yet coded.
 
 The companion list of 20 new features delivered with this pass:
@@ -188,7 +188,7 @@ The companion list of 20 new features delivered with this pass:
 130. ◻ Add inline search-syntax help (prefix, quoted phrases).
 131. ◻ Add a `domain:` filter operator.
 132. ✅ Remember recent searches locally.
-133. ◻ Allow saving named searches.
+133. ✅ Allow saving named searches.
 134. ◻ Add scope shortcuts (`pin:`, `closed:`) mapped to the filter chips.
 135. ◻ Include matching snapshot tabs in global search results.
 136. ◻ Highlight matched terms inside result titles.
@@ -309,7 +309,7 @@ The companion list of 20 new features delivered with this pass:
 239. ◻ Warn that importing an encrypted bundle as plaintext removes at-rest encryption.
 240. ◻ Add a setting to redact sensitive URL paths in exported reports.
 241. ◻ Add secure deletion of old pre-restore copies as an option.
-242. ◻ Log restore/undo operations to a local audit table.
+242. ✅ Log restore/undo operations to a local audit log.
 243. ◻ Add a passphrase strength meter for bundle passphrases.
 244. ◻ Add a "Lock vault" tray action that drops the DB connection until unlocked.
 245. ◻ Add an option to lock the vault when the window is hidden to the tray.
@@ -354,9 +354,9 @@ The companion list of 20 new features delivered with this pass:
 278. ✅ Remember the last selected screen between launches.
 279. ✅ Add an error boundary with error details and a reload button.
 280. ✅ Close the shortcut reference with Escape.
-281. ◻ Trap keyboard focus inside modal dialogs.
-282. ◻ Restore focus to the opener when a modal closes.
-283. ◻ Add arrow-key navigation in the sidebar.
+281. ✅ Trap keyboard focus inside modal dialogs.
+282. ✅ Restore focus to the opener when a modal closes.
+283. ✅ Add arrow-key navigation in the sidebar.
 284. ◻ Add a skip-to-content link.
 285. ✅ Announce toasts through an `aria-live` region.
 286. ◻ Add a high-contrast theme option.
@@ -392,7 +392,7 @@ The companion list of 20 new features delivered with this pass:
 313. ◻ Cancel stale IPC requests when filters change.
 314. ◻ Debounce settings text-field saves.
 315. ◻ Make diagnostics incremental for large vaults.
-316. ◻ Add an optional scheduled VACUUM maintenance window.
+316. ✅ Add an optional scheduled VACUUM maintenance run.
 317. ◻ Stream CSV exports instead of building large strings.
 318. ◻ Add a memory check for the 100k-row list budget.
 319. ◻ Add startup timing instrumentation in debug builds.
@@ -410,7 +410,7 @@ The companion list of 20 new features delivered with this pass:
 328. ✅ Sanitize and clamp the new portable settings fields.
 329. ◻ Take a backup automatically before running VACUUM.
 330. ◻ Add an auto-VACUUM threshold setting.
-331. ◻ Run a weekly integrity check from the maintenance thread.
+331. ✅ Run a periodic integrity check from the maintenance thread.
 332. ◻ Compute and display a page-fragmentation metric.
 333. ◻ Show schema version and migration history in the UI.
 334. ◻ Add a migration dry-run test harness.

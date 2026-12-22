@@ -1,6 +1,6 @@
 // Shared bits for the screens: formatting + favicon + badges.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export function fmtAge(ms: number | null | undefined): string {
   if (!ms) return '—';
@@ -139,4 +139,69 @@ export function storeValue(key: string, value: unknown): void {
   } catch {
     // localStorage can be unavailable; preferences simply do not persist.
   }
+}
+
+// Traps Tab focus inside a dialog while active and restores focus to the
+// element that opened it when the dialog closes.
+export function useFocusTrap<T extends HTMLElement>(
+  active: boolean,
+  ref: { current: T | null },
+  onEscape?: () => void,
+): void {
+  const escapeRef = useRef(onEscape);
+  escapeRef.current = onEscape;
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const node = ref.current;
+    const previous = document.activeElement as HTMLElement | null;
+    const focusable = () =>
+      node
+        ? Array.from(
+            node.querySelectorAll<HTMLElement>(
+              'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          )
+        : [];
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        escapeRef.current?.();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusable();
+      if (items.length === 0) {
+        event.preventDefault();
+        node?.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const current = document.activeElement as HTMLElement | null;
+      if (event.shiftKey) {
+        if (!node || current === first || !node.contains(current)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!node || current === last || !node.contains(current)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    const raf = window.requestAnimationFrame(() => {
+      if (!node) return;
+      if (!node.contains(document.activeElement)) {
+        const items = focusable();
+        (items[0] ?? node).focus();
+      }
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKeyDown);
+      if (previous && previous.isConnected) previous.focus();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, ref]);
 }

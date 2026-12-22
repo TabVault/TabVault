@@ -10,7 +10,7 @@ import {
   type SnapshotComparison,
   type SnapshotRow,
 } from '../api';
-import { Favicon, fmtDateTime, groupColor, copyToClipboard } from './Shared';
+import { Favicon, fmtDateTime, groupColor, copyToClipboard, useFocusTrap } from './Shared';
 import { notifyRestoreResult } from './restoreFeedback';
 
 function fieldLabel(field: string): string {
@@ -68,6 +68,8 @@ export default function SnapshotCompare({
   const [workingTab, setWorkingTab] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'html' | 'json' | null>(null);
   const beforeSelect = useRef<HTMLSelectElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, panelRef, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -79,10 +81,6 @@ export default function SnapshotCompare({
     setLoading(false);
     setAfterId(initialAfterId ?? snapshots[0]?.id ?? null);
     setBeforeId(initialBeforeId ?? snapshots[1]?.id ?? snapshots[0]?.id ?? null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
     requestAnimationFrame(() => beforeSelect.current?.focus());
     // "Compare with previous" opens with both sides pre-selected and already
     // runs the comparison; the plain "Compare snapshots…" picker waits.
@@ -105,9 +103,8 @@ export default function SnapshotCompare({
     }
     return () => {
       cancelled = true;
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, snapshots, onClose, initialBeforeId, initialAfterId]);
+  }, [open, snapshots, initialBeforeId, initialAfterId]);
 
   const runCompare = useCallback(async () => {
     if (beforeId === null || afterId === null) {
@@ -241,7 +238,13 @@ export default function SnapshotCompare({
       aria-label="Compare snapshots"
       onClick={onClose}
     >
-      <div className="compare-panel" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="compare-panel"
+        style={{ outline: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="compare-head">
           <div>
             <h2>Compare snapshots</h2>

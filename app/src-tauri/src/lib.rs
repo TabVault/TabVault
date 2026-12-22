@@ -1846,6 +1846,52 @@ fn put_safety_vault_back(
     db_ok
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub at_ms: i64,
+    pub action: String,
+    pub source: String,
+    pub safety_backup: String,
+    pub encrypted: bool,
+    pub ok: bool,
+    pub message: String,
+}
+
+const AUDIT_LOG_KEY: &str = "restore_audit";
+const AUDIT_LOG_LIMIT: usize = 100;
+
+fn append_audit_entry(db: &Db, entry: AuditEntry) {
+    let mut entries: Vec<AuditEntry> = db.get_setting(AUDIT_LOG_KEY);
+    entries.insert(0, entry);
+    entries.truncate(AUDIT_LOG_LIMIT);
+    let _ = db.set_setting(AUDIT_LOG_KEY, &entries);
+}
+
+fn record_audit_failure(
+    state: &tauri::State<'_, AppState>,
+    action: &str,
+    source: &str,
+    message: &str,
+) {
+    if let Ok(guard) = state.db.lock() {
+        if let Some(db) = guard.as_ref() {
+            append_audit_entry(
+                db,
+                AuditEntry {
+                    at_ms: tv_core::time::now_ms(),
+                    action: action.to_string(),
+                    source: source.to_string(),
+                    safety_backup: String::new(),
+                    encrypted: db.is_encrypted(),
+                    ok: false,
+                    message: message.to_string(),
+                },
+            );
+        }
+    }
+}
+
 /// Installs `source_db` as the live vault, keeping the current vault and
 /// key.dpapi safe first. `key_blob` is the DPAPI-wrapped key to write when the
 /// restored vault is encrypted; `None` restores a plaintext vault and removes
@@ -1856,6 +1902,7 @@ fn install_vault_file(
     source_db: &Path,
     key_blob: Option<&[u8]>,
     track_undo: bool,
+    action: &str,
 ) -> Result<RestoreBackupOutcome, String> {
     let vault = vault_path()?;
     let dir = backups_dir_for(&vault);
@@ -1970,6 +2017,20 @@ fn install_vault_file(
                         });
                     }
                 }
+                if let Some(db) = guard.as_ref() {
+                    append_audit_entry(
+                        db,
+                        AuditEntry {
+                            at_ms: tv_core::time::now_ms(),
+                            action: action.to_string(),
+                            source: source_db.display().to_string(),
+                            safety_backup: safety_path.display().to_string(),
+                            encrypted: key_blob.is_some(),
+                            ok: true,
+                            message: "completed".to_string(),
+                        },
+                    );
+                }
                 Ok(RestoreBackupOutcome {
                     restored: source_db.display().to_string(),
                     safety_backup: safety_path.display().to_string(),
@@ -2016,30 +2077,44 @@ fn restore_backup(
     let dir = backups_dir_for(&vault);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let requested = PathBuf::from(&path);
-    let requested = requested.canonicalize().map_err(|e| format!("backup not found: {e}"))?;
-    let dir_canonical = dir
-        .canonicalize()
-        .map_err(|e| format!("could not resolve backups folder: {e}"))?;
-    if !requested.is_file() || !requested.starts_with(&dir_canonical) {
-        return Err("that file is not inside TabVault's backups folder".to_string());
-    }
+    let requested = match requested.canonicalize() {
+        Ok(p) => p,
+        Err(e) => {
+            let message = format!("backup not found: {e}");
+            record_audit_failure(&state, "restore_backup", &path, &message);
+            return Err(message);
+        }
+    };
 
-    let key_hex = current_vault_key_hex(&vault);
-    let probe = probe_backup(&requested, key_hex.as_deref());
-    if !probe.readable() {
-        return Err(format!(
-            "'{}' could not be opened (corrupt, or encrypted with a key that is no longer available)",
-            requested.display()
-        ));
+    let outcome = (|| -> Result<RestoreBackupOutcome, String> {
+        let dir_canonical = dir
+            .canonicalize()
+            .map_err(|e| format!("could not resolve backups folder: {e}"))?;
+        if !requested.is_file() || !requested.starts_with(&dir_canonical) {
+            return Err("that file is not inside TabVault's backups folder".to_string());
+        }
+
+        let key_hex = current_vault_key_hex(&vault);
+        let probe = probe_backup(&requested, key_hex.as_deref());
+        if !probe.readable() {
+            return Err(format!(
+                "'{}' could not be opened (corrupt, or encrypted with a key that is no longer available)",
+                requested.display()
+            ));
+        }
+        if probe.encrypted {
+            let key_blob = std::fs::read(key_file_for(&vault)).map_err(|e| {
+                format!("the backup is encrypted, but the current key.dpapi could not be read: {e}")
+            })?;
+            install_vault_file(&state, &requested, Some(&key_blob), true, "restore_backup")
+        } else {
+            install_vault_file(&state, &requested, None, true, "restore_backup")
+        }
+    })();
+    if let Err(e) = &outcome {
+        record_audit_failure(&state, "restore_backup", &requested.display().to_string(), e);
     }
-    if probe.encrypted {
-        let key_blob = std::fs::read(key_file_for(&vault)).map_err(|e| {
-            format!("the backup is encrypted, but the current key.dpapi could not be read: {e}")
-        })?;
-        install_vault_file(&state, &requested, Some(&key_blob), true)
-    } else {
-        install_vault_file(&state, &requested, None, true)
-    }
+    outcome
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2091,30 +2166,58 @@ fn undo_last_restore(state: tauri::State<'_, AppState>) -> Result<RestoreBackupO
         undo.take()
     };
     let Some(record) = record else {
-        return Err("there is no restore to undo in this session".to_string());
+        let message = "there is no restore to undo in this session".to_string();
+        record_audit_failure(&state, "undo_restore", "", &message);
+        return Err(message);
     };
     if !record.safety_backup.is_file() {
-        return Err(format!(
+        let message = format!(
             "the pre-restore copy '{}' is no longer available",
             record.safety_backup.display()
-        ));
+        );
+        record_audit_failure(
+            &state,
+            "undo_restore",
+            &record.safety_backup.display().to_string(),
+            &message,
+        );
+        return Err(message);
     }
     let key_blob = if record.safety_key.is_file() {
         match std::fs::read(&record.safety_key) {
             Ok(bytes) => Some(bytes),
             Err(e) => {
+                let message = format!("could not read the pre-restore key copy: {e}");
+                record_audit_failure(
+                    &state,
+                    "undo_restore",
+                    &record.safety_backup.display().to_string(),
+                    &message,
+                );
                 if let Ok(mut undo) = state.last_restore.lock() {
                     *undo = Some(record);
                 }
-                return Err(format!("could not read the pre-restore key copy: {e}"));
+                return Err(message);
             }
         }
     } else {
         None
     };
-    match install_vault_file(&state, &record.safety_backup, key_blob.as_deref(), false) {
+    match install_vault_file(
+        &state,
+        &record.safety_backup,
+        key_blob.as_deref(),
+        false,
+        "undo_restore",
+    ) {
         Ok(outcome) => Ok(outcome),
         Err(e) => {
+            record_audit_failure(
+                &state,
+                "undo_restore",
+                &record.safety_backup.display().to_string(),
+                &e,
+            );
             if let Ok(mut undo) = state.last_restore.lock() {
                 *undo = Some(record);
             }
@@ -2303,6 +2406,40 @@ fn open_backups_folder() -> Result<(), String> {
     let dir = backups_dir_for(&vault);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     shell_open(&dir.display().to_string())
+}
+
+#[tauri::command]
+fn audit_log(state: tauri::State<'_, AppState>) -> Result<Vec<AuditEntry>, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    Ok(db.get_setting(AUDIT_LOG_KEY))
+}
+
+#[tauri::command]
+fn clear_audit_log(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let empty: Vec<AuditEntry> = Vec::new();
+    db.set_setting(AUDIT_LOG_KEY, &empty)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_audit_log(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let entries: Vec<AuditEntry> = db.get_setting(AUDIT_LOG_KEY);
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = exports_dir()?.join(format!("tabvault-audit-{stamp}.json"));
+    let payload = serde_json::json!({
+        "format": "tabvault-audit-log",
+        "version": 1,
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "entries": entries,
+    });
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -2731,6 +2868,11 @@ fn import_portable_bundle_checked(
     as_plaintext: bool,
 ) -> Result<RestoreBackupOutcome, String> {
     let vault_file = vault_path()?;
+    let audit_action = if as_plaintext {
+        "portable_import_plaintext"
+    } else {
+        "portable_import"
+    };
     let manifest = read_portable_manifest(bundle)
         .ok_or_else(|| format!("'{name}' has no readable manifest.json"))?;
     if manifest.format != PORTABLE_FORMAT || manifest.version != PORTABLE_VERSION {
@@ -2765,7 +2907,7 @@ fn import_portable_bundle_checked(
                 "'{name}' is marked plaintext but its database could not be opened"
             ));
         }
-        return install_vault_file(&state, &db_path, None, true);
+        return install_vault_file(&state, &db_path, None, true, audit_action);
     }
 
     // Recover the raw vault key: same-user DPAPI first, then the passphrase.
@@ -2837,7 +2979,13 @@ fn import_portable_bundle_checked(
         })();
         return match conversion {
             Ok(temp_db) => {
-                let outcome = install_vault_file(&state, &temp_db, None, true);
+                let outcome = install_vault_file(
+                    &state,
+                    &temp_db,
+                    None,
+                    true,
+                    "portable_import_plaintext",
+                );
                 let _ = std::fs::remove_dir_all(&temp_dir);
                 outcome
             }
@@ -2850,7 +2998,7 @@ fn import_portable_bundle_checked(
 
     let dpapi_blob = tv_core::crypto::dpapi_protect(&raw)
         .map_err(|e| format!("could not re-wrap the bundle key for this Windows user: {e}"))?;
-    install_vault_file(&state, &db_path, Some(&dpapi_blob), true)
+    install_vault_file(&state, &db_path, Some(&dpapi_blob), true, audit_action)
 }
 
 #[tauri::command]
@@ -2860,27 +3008,38 @@ fn import_portable_bundle(
     passphrase: Option<String>,
     as_plaintext: bool,
 ) -> Result<RestoreBackupOutcome, String> {
-    let vault_file = vault_path()?;
-    let root = {
-        let guard = db(&state)?;
-        let db = vault(&guard)?;
-        portable_root_for(&vault_file, &db.settings().portable_folder)?
+    let audit_action = if as_plaintext {
+        "portable_import_plaintext"
+    } else {
+        "portable_import"
     };
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let bundle = PathBuf::from(&path)
-        .canonicalize()
-        .map_err(|e| format!("bundle not found: {e}"))?;
-    let root_canonical = root
-        .canonicalize()
-        .map_err(|e| format!("could not resolve portable bundles folder: {e}"))?;
-    if !bundle.is_dir() || !bundle.starts_with(&root_canonical) {
-        return Err("that folder is not inside TabVault's portable bundles folder".to_string());
+    let outcome = (|| -> Result<RestoreBackupOutcome, String> {
+        let vault_file = vault_path()?;
+        let root = {
+            let guard = db(&state)?;
+            let db = vault(&guard)?;
+            portable_root_for(&vault_file, &db.settings().portable_folder)?
+        };
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let bundle = PathBuf::from(&path)
+            .canonicalize()
+            .map_err(|e| format!("bundle not found: {e}"))?;
+        let root_canonical = root
+            .canonicalize()
+            .map_err(|e| format!("could not resolve portable bundles folder: {e}"))?;
+        if !bundle.is_dir() || !bundle.starts_with(&root_canonical) {
+            return Err("that folder is not inside TabVault's portable bundles folder".to_string());
+        }
+        let name = bundle
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "portable bundle".to_string());
+        import_portable_bundle_checked(&state, &bundle, &name, passphrase, as_plaintext)
+    })();
+    if let Err(e) = &outcome {
+        record_audit_failure(&state, audit_action, &path, e);
     }
-    let name = bundle
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "portable bundle".to_string());
-    import_portable_bundle_checked(&state, &bundle, &name, passphrase, as_plaintext)
+    outcome
 }
 
 /// Imports a bundle the user picked directly, without requiring it to live
@@ -2893,17 +3052,28 @@ fn import_portable_bundle_from(
     passphrase: Option<String>,
     as_plaintext: bool,
 ) -> Result<RestoreBackupOutcome, String> {
-    let bundle = PathBuf::from(&path)
-        .canonicalize()
-        .map_err(|e| format!("bundle folder not found: {e}"))?;
-    if !bundle.is_dir() {
-        return Err("that path is not a folder".to_string());
+    let audit_action = if as_plaintext {
+        "portable_import_plaintext"
+    } else {
+        "portable_import"
+    };
+    let outcome = (|| -> Result<RestoreBackupOutcome, String> {
+        let bundle = PathBuf::from(&path)
+            .canonicalize()
+            .map_err(|e| format!("bundle folder not found: {e}"))?;
+        if !bundle.is_dir() {
+            return Err("that path is not a folder".to_string());
+        }
+        let name = bundle
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "portable bundle".to_string());
+        import_portable_bundle_checked(&state, &bundle, &name, passphrase, as_plaintext)
+    })();
+    if let Err(e) = &outcome {
+        record_audit_failure(&state, audit_action, &path, e);
     }
-    let name = bundle
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "portable bundle".to_string());
-    import_portable_bundle_checked(&state, &bundle, &name, passphrase, as_plaintext)
+    outcome
 }
 
 // ---------------------------------------------------------------------------
@@ -3123,6 +3293,62 @@ fn run_portable_schedule_if_due(db: &Db, vault_file: &Path) {
 }
 
 // ---------------------------------------------------------------------------
+// Scheduled maintenance (integrity check / optional VACUUM)
+// ---------------------------------------------------------------------------
+
+const DAY_MS: i64 = 24 * 3600 * 1000;
+
+/// Runs the opt-in daily integrity check and weekly VACUUM when due. Results
+/// are recorded in the vault settings and surfaced in diagnostics.
+fn run_scheduled_maintenance(db: &Db, now: i64) {
+    let settings = db.settings();
+    let mut integrity_failed = false;
+    if settings.maintenance_integrity_daily {
+        let last: i64 = db.get_setting("last_maintenance_integrity_ms");
+        if last == 0 || now - last >= DAY_MS {
+            let (ok, summary) = match db.integrity_check() {
+                Ok(messages) => {
+                    let ok = messages.len() == 1 && messages[0].eq_ignore_ascii_case("ok");
+                    let summary = if ok {
+                        "OK".to_string()
+                    } else {
+                        messages.into_iter().take(3).collect::<Vec<_>>().join("; ")
+                    };
+                    (ok, summary)
+                }
+                Err(e) => (false, e.to_string()),
+            };
+            if !ok {
+                integrity_failed = true;
+            }
+            let _ = db.set_setting("last_maintenance_integrity_ms", &now);
+            let _ = db.set_setting("last_maintenance_integrity_ok", &ok);
+            let _ = db.set_setting("last_maintenance_integrity_message", &summary);
+        }
+    }
+    if settings.maintenance_vacuum_weekly && !integrity_failed {
+        let last: i64 = db.get_setting("last_maintenance_vacuum_ms");
+        if last == 0 || now - last >= 7 * DAY_MS {
+            let _ = db.checkpoint();
+            match db.conn().execute_batch("VACUUM") {
+                Ok(()) => {
+                    let _ = db.checkpoint();
+                    let _ = db.set_setting("last_maintenance_vacuum_ms", &now);
+                    let _ = db.set_setting("last_vacuum_ms", &now);
+                    let _ = db.set_setting("last_maintenance_vacuum_ok", &true);
+                    let _ = db.set_setting("last_maintenance_vacuum_error", &String::new());
+                }
+                Err(e) => {
+                    let _ = db.set_setting("last_maintenance_vacuum_ms", &now);
+                    let _ = db.set_setting("last_maintenance_vacuum_ok", &false);
+                    let _ = db.set_setting("last_maintenance_vacuum_error", &e.to_string());
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Diagnostics, maintenance and CSV exports
 // ---------------------------------------------------------------------------
 
@@ -3147,6 +3373,14 @@ pub struct VaultDiagnostics {
     pub last_retention_ms: i64,
     pub last_backup_ms: i64,
     pub last_vacuum_ms: i64,
+    pub maintenance_integrity_daily: bool,
+    pub maintenance_vacuum_weekly: bool,
+    pub last_maintenance_integrity_ms: i64,
+    pub last_maintenance_integrity_ok: bool,
+    pub last_maintenance_integrity_message: String,
+    pub last_maintenance_vacuum_ms: i64,
+    pub last_maintenance_vacuum_ok: bool,
+    pub last_maintenance_vacuum_error: String,
 }
 
 #[tauri::command]
@@ -3198,6 +3432,14 @@ fn diagnostics(state: tauri::State<'_, AppState>) -> Result<VaultDiagnostics, St
         last_retention_ms: db.get_setting::<i64>("last_retention_ms"),
         last_backup_ms: db.get_setting::<i64>("last_backup_ms"),
         last_vacuum_ms: db.get_setting::<i64>("last_vacuum_ms"),
+        maintenance_integrity_daily: db.settings().maintenance_integrity_daily,
+        maintenance_vacuum_weekly: db.settings().maintenance_vacuum_weekly,
+        last_maintenance_integrity_ms: db.get_setting::<i64>("last_maintenance_integrity_ms"),
+        last_maintenance_integrity_ok: db.get_setting::<bool>("last_maintenance_integrity_ok"),
+        last_maintenance_integrity_message: db.get_setting::<String>("last_maintenance_integrity_message"),
+        last_maintenance_vacuum_ms: db.get_setting::<i64>("last_maintenance_vacuum_ms"),
+        last_maintenance_vacuum_ok: db.get_setting::<bool>("last_maintenance_vacuum_ok"),
+        last_maintenance_vacuum_error: db.get_setting::<String>("last_maintenance_vacuum_error"),
     })
 }
 
@@ -3502,6 +3744,7 @@ pub fn run() {
                                 }
                             }
                             run_portable_schedule_if_due(&db, &path);
+                            run_scheduled_maintenance(&db, now);
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -3665,6 +3908,9 @@ pub fn run() {
             preview_backup,
             delete_backup,
             open_backups_folder,
+            audit_log,
+            clear_audit_log,
+            export_audit_log,
             list_portable_bundles,
             export_portable_bundle,
             import_portable_bundle,

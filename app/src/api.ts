@@ -203,6 +203,8 @@ export interface Settings {
   portableFolder: string;
   portableScheduleWeekly: boolean;
   portableKeep: number;
+  maintenanceIntegrityDaily: boolean;
+  maintenanceVacuumWeekly: boolean;
 }
 
 export interface RestoreMode {
@@ -416,6 +418,24 @@ export interface VaultDiagnostics {
   lastRetentionMs: number;
   lastBackupMs: number;
   lastVacuumMs: number;
+  maintenanceIntegrityDaily: boolean;
+  maintenanceVacuumWeekly: boolean;
+  lastMaintenanceIntegrityMs: number;
+  lastMaintenanceIntegrityOk: boolean;
+  lastMaintenanceIntegrityMessage: string;
+  lastMaintenanceVacuumMs: number;
+  lastMaintenanceVacuumOk: boolean;
+  lastMaintenanceVacuumError: string;
+}
+
+export interface AuditEntry {
+  atMs: number;
+  action: string;
+  source: string;
+  safetyBackup: string;
+  encrypted: boolean;
+  ok: boolean;
+  message: string;
 }
 
 export interface VacuumOutcome {
@@ -478,6 +498,9 @@ export const api = {
   previewBackup: (path: string) => invoke<BackupPreview>('preview_backup', { path }),
   deleteBackup: (path: string) => invoke<void>('delete_backup', { path }),
   openBackupsFolder: () => invoke<void>('open_backups_folder'),
+  auditLog: () => invoke<AuditEntry[]>('audit_log'),
+  clearAuditLog: () => invoke<void>('clear_audit_log'),
+  exportAuditLog: () => invoke<string>('export_audit_log'),
   listPortableBundles: () => invoke<PortableBundleInfo[]>('list_portable_bundles'),
   exportPortableBundle: (passphrase: string) =>
     invoke<PortableBundleOutcome>('export_portable_bundle', { passphrase }),

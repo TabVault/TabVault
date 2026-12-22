@@ -1,6 +1,6 @@
 # TabVault — Plan
 
-## Status (M0–M12 build complete and verified end-to-end)
+## Status (M0–M13 build complete and verified end-to-end)
 
 - [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
@@ -67,6 +67,15 @@
       Closed, Timeline, Pinned Vault, Recover and Most Used with per-screen
       reset actions. Enhancement register now shows 94 implemented items with
       the remaining 406 planned.
+- [x] **M13** — Observability & keyboard polish: **Restore & undo log** with
+      local audit entries for backup restores, portable imports and undos
+      (export JSON, clear, newest first, up to 100); Global Search **saved
+      searches** with rename/delete beside recent searches; opt-in **daily
+      integrity check** and **weekly VACUUM** on the maintenance tick with
+      results and warnings in diagnostics; focus trapping with focus restoration
+      for search, shortcuts and comparison dialogs, plus sidebar
+      Up/Down/Home/End navigation and visible focus rings. Enhancement register
+      now shows 101 implemented items with the remaining 399 planned.
 
 ### Verified end-to-end on this machine
 

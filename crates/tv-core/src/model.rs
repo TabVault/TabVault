@@ -317,6 +317,10 @@ pub struct Settings {
     pub portable_schedule_weekly: bool,
     /// How many portable bundle folders to keep when rotating.
     pub portable_keep: u32,
+    /// Run a read-only integrity check once a day on the maintenance tick.
+    pub maintenance_integrity_daily: bool,
+    /// Run VACUUM once a week on the maintenance tick when needed.
+    pub maintenance_vacuum_weekly: bool,
 }
 
 impl Default for Settings {
@@ -342,6 +346,8 @@ impl Default for Settings {
             portable_folder: String::new(),
             portable_schedule_weekly: false,
             portable_keep: 8,
+            maintenance_integrity_daily: false,
+            maintenance_vacuum_weekly: false,
         }
     }
 }
@@ -482,5 +488,7 @@ mod tests {
         assert_eq!(legacy.portable_folder, "");
         assert!(!legacy.portable_schedule_weekly);
         assert_eq!(legacy.portable_keep, 8);
+        assert!(!legacy.maintenance_integrity_daily);
+        assert!(!legacy.maintenance_vacuum_weekly);
     }
 }

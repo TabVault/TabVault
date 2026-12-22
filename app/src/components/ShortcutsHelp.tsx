@@ -1,5 +1,8 @@
 // Keyboard shortcut reference (press ? or open from the sidebar).
 
+import { useRef } from 'react';
+import { useFocusTrap } from './Shared';
+
 const GROUPS: { title: string; items: [string, string][] }[] = [
   {
     title: 'Anywhere',
@@ -38,6 +41,8 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
 ];
 
 export default function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, panelRef, onClose);
   if (!open) return null;
   return (
     <div
@@ -48,8 +53,10 @@ export default function ShortcutsHelp({ open, onClose }: { open: boolean; onClos
       onClick={onClose}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className="compare-panel"
-        style={{ width: 'min(640px, 94vw)', maxHeight: '80vh' }}
+        style={{ width: 'min(640px, 94vw)', maxHeight: '80vh', outline: 'none' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="compare-head">

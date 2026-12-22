@@ -1,5 +1,7 @@
 // Sidebar navigation. The screens and their hotkeys are defined once here.
 
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+
 export type Screen =
   | 'recently'
   | 'timeline'
@@ -32,8 +34,29 @@ export default function Sidebar({
   paused: boolean;
   stats: { closedTabs: number; snapshots: number } | null;
 }) {
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button.nav-item'));
+    if (buttons.length === 0) return;
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'Home') {
+      e.preventDefault();
+      buttons[0].focus();
+      return;
+    }
+    if (e.key === 'End') {
+      e.preventDefault();
+      buttons[buttons.length - 1].focus();
+      return;
+    }
+    e.preventDefault();
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    const next = index === -1 ? 0 : (index + step + buttons.length) % buttons.length;
+    buttons[next].focus();
+  };
+
   return (
-    <nav className="sidebar" aria-label="TabVault navigation">
+    <nav className="sidebar" aria-label="TabVault navigation" onKeyDown={onKeyDown}>
       <div className="logo">
         <span className="logo-mark">TV</span>
         <span>TabVault</span>
@@ -42,6 +65,7 @@ export default function Sidebar({
       {ITEMS.map((item) => (
         <button
           key={item.key}
+          type="button"
           className={`nav-item ${current === item.key ? 'active' : ''}`}
           onClick={() => onSelect(item.key)}
           aria-current={current === item.key ? 'page' : undefined}
@@ -53,12 +77,12 @@ export default function Sidebar({
       ))}
 
       <div style={{ padding: '8px 4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <button className="nav-item" onClick={onSearch}>
+        <button type="button" className="nav-item" onClick={onSearch}>
           <span aria-hidden>⌕</span>
           <span>Search everything</span>
           <span className="count">Ctrl K</span>
         </button>
-        <button className="nav-item" onClick={onShortcuts} title="Keyboard shortcut reference (?)">
+        <button type="button" className="nav-item" onClick={onShortcuts} title="Keyboard shortcut reference (?)">
           <span aria-hidden>?</span>
           <span>Keyboard shortcuts</span>
           <span className="count">?</span>

@@ -17,6 +17,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
   {
     title: 'Recently Closed',
     items: [
+      ['Ctrl + F', 'Jump to the search box'],
       ['↑ / ↓', 'Move through the rows'],
       ['Space', 'Select or clear the focused row'],
       ['Enter', 'Restore the focused tab'],

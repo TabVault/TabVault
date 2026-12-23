@@ -4111,6 +4111,40 @@ fn export_snapshots_csv(state: tauri::State<'_, AppState>) -> Result<String, Str
     Ok(path.display().to_string())
 }
 
+/// Writes the whole pinned-site history (pin dates, counts, groups, current
+/// state) into exports/ as CSV, one row per site.
+#[tauri::command]
+fn export_pinned_csv(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let sites = query::list_pinned_sites(db.conn(), None).map_err(|e| e.to_string())?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = exports_dir()?.join(format!("tabvault-pinned-{stamp}.csv"));
+    let mut out = String::from(
+        "id,browser,profile,domain,title,url,firstPinnedMs,lastPinnedMs,pinCount,currentlyPinned,groupName,groupColor\n",
+    );
+    for site in &sites {
+        let fields = [
+            site.id.to_string(),
+            csv_field(&site.browser),
+            csv_field(&site.profile),
+            csv_field(&site.domain),
+            csv_field(&site.title),
+            csv_field(&site.url),
+            site.first_pinned_ms.to_string(),
+            site.last_pinned_ms.to_string(),
+            site.pin_count.to_string(),
+            site.currently_pinned.to_string(),
+            csv_field(site.group_name.as_deref().unwrap_or("")),
+            csv_field(site.group_color.as_deref().unwrap_or("")),
+        ];
+        out.push_str(&fields.join(","));
+        out.push('\n');
+    }
+    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 #[tauri::command]
 fn export_snapshot_csv(
     state: tauri::State<'_, AppState>,
@@ -4486,6 +4520,7 @@ pub fn run() {
             vacuum_database,
             export_csv,
             export_snapshots_csv,
+            export_pinned_csv,
             export_snapshot_csv,
             open_data_folder,
             open_folder,

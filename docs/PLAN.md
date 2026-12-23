@@ -1,6 +1,6 @@
 # TabVault — Plan
 
-## Status (M0–M16 build complete and verified end-to-end)
+## Status (M0–M17 build complete and verified end-to-end)
 
 - [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
@@ -100,6 +100,13 @@
       for the latest snapshot; and **sample tabs** in the backup preview with a
       clear no-tabs message. Register now shows 113 implemented items with the
       remaining 387 planned.
+- [x] **M17** — Workflow shortcuts: **`Ctrl+F`** focuses the Recently Closed
+      search box; the empty Timeline list links to **Recover from the past**;
+      the comparison view shows added/removed/changed **totals** and
+      **Copy summary**; Pinned Vault exports its full history to **CSV**
+      (`exports/tabvault-pinned-*.csv`) from the toolbar and command palette;
+      and **Re-pin everything ever pinned** confirms with the exact count.
+      Register now shows 119 implemented items with the remaining 381 planned.
 
 ### Verified end-to-end on this machine
 

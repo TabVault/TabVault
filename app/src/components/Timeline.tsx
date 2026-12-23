@@ -10,6 +10,7 @@ import { api, type BrowserSnapshot, type RestoreMode, type SnapshotRow, type Sna
 import { Favicon, fmtDateTime, groupColor, copyToClipboard, loadStored, storeValue } from './Shared';
 import { notifyRestoreResult } from './restoreFeedback';
 import SnapshotCompare from './SnapshotCompare';
+import type { Screen } from './Sidebar';
 
 type Range = 'all' | '24h' | '7d' | '30d';
 
@@ -77,7 +78,13 @@ function loadTimelineView(): TimelineView {
   };
 }
 
-export default function Timeline({ notify }: { notify: (msg: string) => void }) {
+export default function Timeline({
+  notify,
+  onNavigate,
+}: {
+  notify: (msg: string) => void;
+  onNavigate?: (screen: Screen) => void;
+}) {
   const [initialView] = useState(loadTimelineView);
   const [snapshots, setSnapshots] = useState<SnapshotRow[]>([]);
   const [selected, setSelected] = useState<SnapshotRow | null>(null);
@@ -628,6 +635,11 @@ export default function Timeline({ notify }: { notify: (msg: string) => void }) 
             <div className="empty">
               <h3>No snapshots here</h3>
               <p>{snapshots.length > 0 && recoveryOnly ? 'No recovery points in this range — turn off the filter to see all snapshots.' : 'Snapshots arrive as you browse — every minute and every close — fully offline.'}</p>
+              {snapshots.length === 0 && onNavigate && (
+                <button className="btn" onClick={() => onNavigate('recover')}>
+                  Recover from the past
+                </button>
+              )}
             </div>
           ) : (
             <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>

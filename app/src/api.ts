@@ -562,6 +562,7 @@ export const api = {
   vacuumDatabase: () => invoke<VacuumOutcome>('vacuum_database'),
   exportCsv: () => invoke<string>('export_csv'),
   exportSnapshotsCsv: () => invoke<string>('export_snapshots_csv'),
+  exportPinnedCsv: () => invoke<string>('export_pinned_csv'),
   exportSnapshotCsv: (snapshotId: number) =>
     invoke<string>('export_snapshot_csv', { snapshotId }),
   importBatches: () => invoke<ImportBatchRow[]>('import_batches'),

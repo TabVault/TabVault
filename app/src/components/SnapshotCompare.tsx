@@ -6,6 +6,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   type ComparisonChange,
+  type ComparisonSide,
   type ComparisonTab,
   type SnapshotComparison,
   type SnapshotRow,
@@ -239,6 +240,32 @@ export default function SnapshotCompare({
     </div>
   );
 
+  const totals = result
+    ? result.windows.reduce(
+        (acc, w) => ({
+          added: acc.added + w.added.length,
+          removed: acc.removed + w.removed.length,
+          changed: acc.changed + w.changed.length,
+        }),
+        { added: 0, removed: 0, changed: 0 },
+      )
+    : null;
+
+  const copySummary = () => {
+    if (!result || !totals) return;
+    const side = (label: string, s: ComparisonSide) =>
+      `${label}: ${fmtDateTime(s.takenMs)} · ${s.browser}${s.profile ? ` / ${s.profile}` : ''} · ${s.tabCount} tabs / ${s.windowCount} windows`;
+    const lines = [
+      'TabVault snapshot comparison',
+      side('Before', result.before),
+      side('After', result.after),
+      `Totals: ${totals.added} added · ${totals.removed} removed · ${totals.changed} changed across ${result.windows.length} window${result.windows.length === 1 ? '' : 's'}`,
+    ];
+    void copyToClipboard(lines.join('\n'))
+      .then(() => notify('Comparison summary copied to the clipboard.'))
+      .catch((e) => notify(`Could not copy summary: ${String(e)}`));
+  };
+
   if (!open) return null;
 
   return (
@@ -338,6 +365,12 @@ export default function SnapshotCompare({
                   <b>After:</b> {fmtDateTime(result.after.takenMs)} · {result.after.browser}
                   {result.after.profile ? ` / ${result.after.profile}` : ''} · {result.after.tabCount} tabs / {result.after.windowCount} windows
                 </span>
+                {totals && (
+                  <span style={{ width: '100%' }}>
+                    <b>Totals:</b> {totals.added} added · {totals.removed} removed · {totals.changed} changed across{' '}
+                    {result.windows.length} window{result.windows.length === 1 ? '' : 's'}
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
                 <button
@@ -371,6 +404,13 @@ export default function SnapshotCompare({
                   onClick={() => exportReport('print')}
                 >
                   {exporting === 'print' ? 'Preparing…' : 'Print report'}
+                </button>
+                <button
+                  className="btn small"
+                  title="Copy a plain-text summary of this comparison to the clipboard"
+                  onClick={copySummary}
+                >
+                  Copy summary
                 </button>
                 <button
                   className="btn small"

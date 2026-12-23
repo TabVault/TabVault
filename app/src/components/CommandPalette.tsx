@@ -203,6 +203,19 @@ export default function CommandPalette({
       },
     },
     {
+      id: 'action-export-pinned',
+      group: 'Actions',
+      label: 'Export pinned-site history as CSV',
+      description: 'Write every pinned site and its pin history into exports/',
+      keywords: 'export pinned vault csv sites history',
+      run: () => {
+        void api
+          .exportPinnedCsv()
+          .then((path) => notify(`Pinned-site history CSV written to ${path}`))
+          .catch((e) => notify(`Pinned CSV export failed: ${String(e)}`));
+      },
+    },
+    {
       id: 'action-open-exports',
       group: 'Actions',
       label: 'Open exports folder',

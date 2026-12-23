@@ -10,8 +10,8 @@ organized by area and numbered 1–500 so items can be referenced individually.
   `cd app && npm run typecheck && npm run build` to verify).
 - ◻ — planned / backlog; concrete enough to implement without further design.
 
-**Current count:** 113 of the 500 register items are marked implemented (in
-addition to the 20 new features listed below); the remaining 387 are concrete
+**Current count:** 119 of the 500 register items are marked implemented (in
+addition to the 20 new features listed below); the remaining 381 are concrete
 backlog items, not yet coded.
 
 The companion list of 20 new features delivered with this pass:
@@ -54,7 +54,7 @@ The companion list of 20 new features delivered with this pass:
 11. ◻ Show a "already in list" duplicate badge for repeated URLs.
 12. ◻ Add a **Hide imported** quick toggle alongside pinned-only.
 13. ◻ Show exact close timestamps in a tooltip on relative times.
-14. ◻ Add `Ctrl+F` to focus the Recently Closed search box.
+14. ✅ Add `Ctrl+F` to focus the Recently Closed search box.
 15. ◻ Highlight matching search terms inside titles and domains.
 16. ◻ Make grouped-view banners sticky within the virtualized list.
 17. ◻ Allow closed-window groups to collapse and expand.
@@ -93,7 +93,7 @@ The companion list of 20 new features delivered with this pass:
 47. ◻ Add internal deep links to a specific snapshot id.
 48. ◻ Add an optional auto-refresh interval for the Timeline list.
 49. ◻ Populate browser filter options from actual snapshot data instead of a static list.
-50. ◻ Link the empty Timeline state to **Recover from the past**.
+50. ✅ Link the empty Timeline state to **Recover from the past**.
 
 ## 3. Snapshot comparison & reports (51–75)
 
@@ -106,13 +106,13 @@ The companion list of 20 new features delivered with this pass:
 57. ◻ Add per-change collapse/expand for long changed-field tables.
 58. ◻ Include app version and export timestamp metadata in reports.
 59. ✅ Add print-friendly page styles to the HTML report.
-60. ◻ Add **Copy summary** to the clipboard from the comparison view.
+60. ✅ Add **Copy summary** to the clipboard from the comparison view.
 61. ◻ Filter changes by field type (URL, title, pinned, group, order).
 62. ◻ Flag windows whose only difference is tab reordering.
 63. ◻ Persist the selected before/after snapshots while the dialog is closed.
 64. ◻ Add **Export all comparisons** for the current session.
 65. ◻ Add a side-by-side diff layout toggle.
-66. ◻ Show added/removed/changed totals in the comparison header.
+66. ✅ Show added/removed/changed totals in the comparison header.
 67. ◻ Add an app deep link from exported reports back to the comparison.
 68. ◻ Include snapshot reason and recovery-point flags in reports.
 69. ◻ Warn when the two snapshots belong to different browsers/profiles.
@@ -128,13 +128,13 @@ The companion list of 20 new features delivered with this pass:
 76. ✅ Add a sort selector (recently pinned, first pinned, most pinned, title, domain).
 77. ✅ Add a **Copy** URL button on each pinned-site card.
 78. ✅ Add **Copy all visible URLs** for the filtered pinned list.
-79. ◻ Export the pinned-site history to CSV.
+79. ✅ Export the pinned-site history to CSV.
 80. ◻ Add a group-by-domain view for pinned sites.
 81. ◻ Show a small pin-count history sparkline per site.
 82. ◻ Show the last snapshot in which a site was seen pinned.
 83. ◻ Add a "never restored" filter.
 84. ✅ Support bulk restore of selected pinned sites.
-85. ◻ Confirm before **Re-pin everything ever pinned** with the exact count.
+85. ✅ Confirm before **Re-pin everything ever pinned** with the exact count.
 86. ◻ Add a "restore into current window" option for pinned sites.
 87. ◻ Show per-site pin history details (first/last/count timeline).
 88. ◻ Preview group color choices consistently with browser colors.

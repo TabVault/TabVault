@@ -210,7 +210,7 @@ export default function App() {
       <main className="main">
         {screen === 'overview' && <Overview notify={notify} onNavigate={setScreen} />}
         {screen === 'recently' && <RecentlyClosed notify={notify} />}
-        {screen === 'timeline' && <Timeline notify={notify} />}
+        {screen === 'timeline' && <Timeline notify={notify} onNavigate={setScreen} />}
         {screen === 'pinned' && <PinnedVault notify={notify} />}
         {screen === 'mostused' && <MostUsed notify={notify} />}
         {screen === 'recover' && <Recover notify={notify} />}

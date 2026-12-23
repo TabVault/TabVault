@@ -45,6 +45,7 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
   const [sort, setSort] = useState<SortOrder>(initialView.sort);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [bulkWorking, setBulkWorking] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -132,7 +133,24 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
 
   const repinAllEver = () => {
     if (sites.length === 0) return;
+    if (
+      !window.confirm(
+        `Re-pin all ${sites.length} pinned site${sites.length === 1 ? '' : 's'} ever recorded, opening them pinned in your browser?`,
+      )
+    ) {
+      return;
+    }
     void notifyRestoreResult(notify, api.repinAll(mode, 'all'), sites.length);
+  };
+
+  const exportCsv = () => {
+    if (exportingCsv || sites.length === 0) return;
+    setExportingCsv(true);
+    void api
+      .exportPinnedCsv()
+      .then((path) => notify(`Pinned-site history CSV written to ${path}`))
+      .catch((e) => notify(`Pinned CSV export failed: ${String(e)}`))
+      .finally(() => setExportingCsv(false));
   };
 
   const restoreOne = (site: PinnedSiteRow) => {
@@ -299,6 +317,14 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
             </button>
           </>
         )}
+        <button
+          className="btn small"
+          disabled={sites.length === 0 || exportingCsv}
+          title="Write the pinned-site history to exports/ as CSV"
+          onClick={exportCsv}
+        >
+          {exportingCsv ? 'Exporting…' : 'Export CSV'}
+        </button>
         <button className="btn small" onClick={() => void load()}>Refresh</button>
         <span className="muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
           Showing {visible.length.toLocaleString()} of {sites.length.toLocaleString()}

@@ -112,6 +112,25 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
   const [limit, setLimit] = useState(1000);
   const parentRef = useRef<HTMLDivElement>(null);
   const lastSelectedId = useRef<number | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // Ctrl+F jumps to the search box from anywhere in the list, without letting
+  // the browser's own find bar take over.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        const input = searchRef.current;
+        if (input) {
+          input.scrollIntoView({ block: 'center' });
+          input.focus();
+          input.select();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -524,8 +543,9 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
 
       <div className="screen-header" style={{ marginTop: -4 }}>
         <input
+          ref={searchRef}
           type="search"
-          placeholder="Search titles, URLs, domains…  (Ctrl+K everywhere)"
+          placeholder="Search titles, URLs, domains…  (Ctrl+F focuses · Ctrl+K everywhere)"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search recently closed tabs"

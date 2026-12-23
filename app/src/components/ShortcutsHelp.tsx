@@ -27,6 +27,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
   {
     title: 'Timeline',
     items: [
+      ['/', 'Jump to the snapshot search box'],
       ['↑ / ↓', 'Move through snapshots'],
       ['Home / End', 'Jump to the first or last snapshot'],
       ['Enter', 'Restore the selected snapshot'],

@@ -1,6 +1,6 @@
 # TabVault — Plan
 
-## Status (M0–M17 build complete and verified end-to-end)
+## Status (M0–M18 build complete and verified end-to-end)
 
 - [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
@@ -107,6 +107,15 @@
       (`exports/tabvault-pinned-*.csv`) from the toolbar and command palette;
       and **Re-pin everything ever pinned** confirms with the exact count.
       Register now shows 119 implemented items with the remaining 381 planned.
+- [x] **M18** — Filtering and input polish: **Export filtered CSV** on
+      Recently Closed (writes every row matching the current filters and sort
+      order) plus exact close-time tooltips; **`/`** focuses the Timeline
+      snapshot search; Timeline's browser filter is populated from recorded
+      snapshot data; the comparison view warns when snapshots come from
+      different browsers/profiles and runs on Enter in either picker; Settings
+      gets **Reset to defaults** (confirmed) and a typed capture interval
+      (5–3600 seconds). Register now shows 129 implemented items with the
+      remaining 371 planned.
 
 ### Verified end-to-end on this machine
 

@@ -482,6 +482,8 @@ export const api = {
   snapshotNow: () => invoke<number>('snapshot_now'),
   browserProfiles: () => invoke<BrowserProfileRow[]>('browser_profiles'),
   recentlyClosed: (filter: ClosedTabFilter) => invoke<ClosedTabPage>('recently_closed', { filter }),
+  exportClosedViewCsv: (filter: ClosedTabFilter, sort: string) =>
+    invoke<string>('export_closed_view_csv', { filter, sort }),
   closedWindows: (browser?: string, limit = 100, offset = 0) =>
     invoke<ClosedWindowRow[]>('closed_windows', { browser, limit, offset }),
   closedWindowTabs: (windowEventId: number) =>
@@ -513,6 +515,7 @@ export const api = {
   activityByDay: (days = 30, browser?: string) =>
     invoke<DayActivity[]>('activity_by_day', { days, browser }),
   statBrowsers: () => invoke<string[]>('stat_browsers'),
+  snapshotBrowsers: () => invoke<string[]>('snapshot_browsers'),
   pinnedVault: (browser?: string) => invoke<PinnedSiteRow[]>('pinned_vault', { browser }),
   repinAll: (mode: RestoreMode, scope: 'current' | 'all' = 'current') => invoke<number>('repin_all', { mode, scope }),
   restorePinnedSite: (id: number, mode: RestoreMode) => invoke<number>('restore_pinned_site', { id, mode }),
@@ -521,6 +524,7 @@ export const api = {
   globalSearch: (query: string, limit = 30) => invoke<SearchHit[]>('global_search', { query, limit }),
   settingsGet: () => invoke<Settings>('settings_get'),
   settingsSet: (settings: Settings) => invoke<void>('settings_set', { settings }),
+  settingsReset: () => invoke<Settings>('settings_reset'),
   pauseToggle: () => invoke<boolean>('pause_toggle'),
   addSensitiveExclusions: () => invoke<string[]>('add_sensitive_exclusions'),
   retentionRun: () => invoke<Record<string, number>>('retention_run'),

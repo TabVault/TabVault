@@ -87,7 +87,13 @@ export default function Settings({
   const [settingsApplying, setSettingsApplying] = useState(false);
   const [settingsQuery, setSettingsQuery] = useState('');
   const [settingsMatchCount, setSettingsMatchCount] = useState(0);
+  const [captureIntervalText, setCaptureIntervalText] = useState('60');
   const settingsGridRef = useRef<HTMLDivElement>(null);
+  const captureIntervalSecs = settings?.captureIntervalSecs;
+
+  useEffect(() => {
+    if (captureIntervalSecs !== undefined) setCaptureIntervalText(String(captureIntervalSecs));
+  }, [captureIntervalSecs]);
 
   const loadBackups = useCallback(async () => {
     setBackupsLoading(true);
@@ -535,6 +541,39 @@ export default function Settings({
       });
   };
 
+  const commitCaptureInterval = () => {
+    if (!settings) return;
+    const trimmed = captureIntervalText.trim();
+    const parsed = Number(trimmed);
+    if (trimmed === '' || !Number.isFinite(parsed)) {
+      setCaptureIntervalText(String(settings.captureIntervalSecs));
+      notify('Enter a capture interval in seconds (5–3600).');
+      return;
+    }
+    const clamped = Math.min(3600, Math.max(5, Math.round(parsed)));
+    setCaptureIntervalText(String(clamped));
+    if (clamped !== settings.captureIntervalSecs) {
+      update({ captureIntervalSecs: clamped });
+    }
+  };
+
+  const resetSettings = () => {
+    if (!window.confirm('Reset every setting to its default? Your vault database, backups and history are untouched.')) {
+      return;
+    }
+    void api.settingsReset()
+      .then((current) => {
+        setSettings(current);
+        setExclusionsText(current.exclusions.join('\n'));
+        setEncryption(current.encryptionEnabled ? 'on' : 'off');
+        setPortableFolder(current.portableFolder);
+        onChanged?.(current);
+        refreshPreview();
+        notify('Settings reset to defaults.');
+      })
+      .catch((e) => notify(`Could not reset settings: ${String(e)}`));
+  };
+
   const saveExclusions = () => {
     const list = exclusionsText
       .split('\n')
@@ -837,6 +876,13 @@ export default function Settings({
             {settingsMatchCount} section{settingsMatchCount === 1 ? '' : 's'}
           </span>
         )}
+        <button
+          className="btn small"
+          title="Return every setting to its default value; the vault database, backups and history are untouched"
+          onClick={resetSettings}
+        >
+          Reset to defaults
+        </button>
       </div>
       {settingsQuery.trim() && settingsMatchCount === 0 && (
         <div className="empty" style={{ padding: 24 }}>
@@ -860,16 +906,28 @@ export default function Settings({
           <div className="form-row">
             <div>
               <div className="label">Capture interval</div>
-              <div className="help">Full-state snapshot every N seconds (deduplicated — idle browser writes nothing).</div>
+              <div className="help">Full-state snapshot every N seconds (5–3600; deduplicated — idle browser writes nothing).</div>
             </div>
-            <select
-              value={settings.captureIntervalSecs}
-              onChange={(e) => update({ captureIntervalSecs: Number(e.target.value) })}
-            >
-              {[30, 60, 120, 300, 600].map((s) => (
-                <option key={s} value={s}>{s < 60 ? `${s}s` : `${s / 60} min`}</option>
-              ))}
-            </select>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="number"
+                min={5}
+                max={3600}
+                step={5}
+                value={captureIntervalText}
+                onChange={(e) => setCaptureIntervalText(e.target.value)}
+                onBlur={commitCaptureInterval}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitCaptureInterval();
+                  }
+                }}
+                aria-label="Capture interval in seconds"
+                style={{ width: 110 }}
+              />
+              <span className="muted" style={{ fontSize: 11.5 }}>seconds</span>
+            </div>
           </div>
           <div className="form-row">
             <div>

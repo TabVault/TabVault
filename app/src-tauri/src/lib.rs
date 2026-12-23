@@ -299,6 +299,13 @@ fn stat_browsers(state: tauri::State<'_, AppState>) -> Result<Vec<String>, Strin
 }
 
 #[tauri::command]
+fn snapshot_browsers(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    query::snapshot_browsers(db.conn()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn closed_windows(
     state: tauri::State<'_, AppState>,
     browser: Option<String>,
@@ -1437,6 +1444,23 @@ fn settings_set(
     set_autostart_impl(settings.start_with_windows);
     sync_tray_pause_menu(&app, settings.recording_paused);
     Ok(())
+}
+
+/// Returns every setting to its default value without touching the vault
+/// database, backups or any stored history.
+#[tauri::command]
+fn settings_reset(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<Settings, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let mut defaults = Settings::default();
+    defaults.sanitize();
+    db.set_settings(&defaults).map_err(|e| e.to_string())?;
+    set_autostart_impl(defaults.start_with_windows);
+    sync_tray_pause_menu(&app, defaults.recording_paused);
+    Ok(defaults)
 }
 
 #[tauri::command]
@@ -4050,6 +4074,66 @@ fn export_csv(state: tauri::State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn export_closed_view_csv(
+    state: tauri::State<'_, AppState>,
+    mut filter: query::ClosedTabFilter,
+    sort: Option<String>,
+) -> Result<String, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    filter.limit = Some(10_000);
+    filter.offset = Some(0);
+    let page = query::list_closed_tabs(db.conn(), &filter).map_err(|e| e.to_string())?;
+    let mut rows = page.rows;
+    match sort.as_deref() {
+        Some("oldest") => rows.sort_by_key(|r| r.closed_ms),
+        Some("title") => rows.sort_by(|a, b| {
+            let at = if a.title.is_empty() { &a.domain } else { &a.title };
+            let bt = if b.title.is_empty() { &b.domain } else { &b.title };
+            at.to_lowercase().cmp(&bt.to_lowercase())
+        }),
+        Some("domain") => rows.sort_by(|a, b| {
+            a.domain
+                .to_lowercase()
+                .cmp(&b.domain.to_lowercase())
+                .then(b.closed_ms.cmp(&a.closed_ms))
+        }),
+        Some("active") => rows.sort_by(|a, b| {
+            b.active_ms
+                .cmp(&a.active_ms)
+                .then(b.closed_ms.cmp(&a.closed_ms))
+        }),
+        _ => rows.sort_by(|a, b| b.closed_ms.cmp(&a.closed_ms).then(b.id.cmp(&a.id))),
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = exports_dir()?.join(format!("tabvault-closed-view-{stamp}.csv"));
+    let mut out = String::from(
+        "url,title,pinned,browser,profile,closedMs,groupName,activeMs,visitCount,source,confidence,windowEventId,sourceBatchId\n",
+    );
+    for row in &rows {
+        let fields = [
+            csv_field(&row.url),
+            csv_field(&row.title),
+            row.pinned.to_string(),
+            csv_field(&row.browser),
+            csv_field(&row.profile),
+            row.closed_ms.to_string(),
+            csv_field(row.group_name.as_deref().unwrap_or("")),
+            row.active_ms.to_string(),
+            row.visit_count.to_string(),
+            csv_field(&row.source),
+            csv_field(&row.confidence),
+            row.window_event_id.map(|v| v.to_string()).unwrap_or_default(),
+            row.source_batch_id.map(|v| v.to_string()).unwrap_or_default(),
+        ];
+        out.push_str(&fields.join(","));
+        out.push('\n');
+    }
+    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
 fn export_snapshots_csv(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let guard = db(&state)?;
     let db = vault(&guard)?;
@@ -4459,6 +4543,7 @@ pub fn run() {
             undo_import_batch,
             activity_by_day,
             stat_browsers,
+            snapshot_browsers,
             browser_profiles,
             recently_closed,
             closed_windows,
@@ -4484,6 +4569,7 @@ pub fn run() {
             global_search,
             settings_get,
             settings_set,
+            settings_reset,
             pause_toggle,
             add_sensitive_exclusions,
             retention_run,
@@ -4519,6 +4605,7 @@ pub fn run() {
             diagnostics,
             vacuum_database,
             export_csv,
+            export_closed_view_csv,
             export_snapshots_csv,
             export_pinned_csv,
             export_snapshot_csv,

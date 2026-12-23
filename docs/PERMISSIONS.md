@@ -113,8 +113,9 @@ Other files TabVault writes beside the vault, all local:
 - `portable-passphrase.dpapi` — the DPAPI-wrapped schedule passphrase used by
   weekly portable bundles; it is intentionally kept outside the database, and
   only exists once a schedule passphrase has been saved.
-- `exports/` — JSON/HTML history exports, CSV exports (closed tabs, snapshots)
-  and snapshot comparison reports.
+- `exports/` — JSON/HTML history exports, CSV exports (closed tabs, filtered
+  closed view, snapshots, snapshot tabs, pinned-site history), comparison
+  reports and settings exports.
 
 Restoring or importing a backup writes a fresh `tabvault-pre-restore-*.db`
 (and its key sidecar when encrypted). The most recent one is remembered for

@@ -111,8 +111,38 @@ export default function Timeline({
   const [hitsLoading, setHitsLoading] = useState(false);
   const [jumpWindowId, setJumpWindowId] = useState<string | null>(null);
   const [changes, setChanges] = useState<Record<number, TimelineChange>>({});
+  const [browsers, setBrowsers] = useState<string[]>([]);
 
   const parentRef = useRef<HTMLDivElement>(null);
+  const snapshotSearchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void api
+      .snapshotBrowsers()
+      .then((list) => setBrowsers(list))
+      .catch(() => setBrowsers([]));
+  }, []);
+
+  // "/" jumps to the snapshot search box, like in a browser or editor.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
+      e.preventDefault();
+      snapshotSearchRef.current?.focus();
+      snapshotSearchRef.current?.select();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const browserChoices = useMemo(() => {
+    const set = new Set(browsers);
+    if (browser) set.add(browser);
+    return [...set].sort();
+  }, [browsers, browser]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -415,8 +445,9 @@ export default function Timeline({
 
       <div className="screen-header" style={{ marginTop: -4 }}>
         <input
+          ref={snapshotSearchRef}
           type="search"
-          placeholder="Search tabs inside snapshots (title, URL, domain)…"
+          placeholder="Search tabs inside snapshots (title, URL, domain)…  (/ to focus)"
           value={snapshotQuery}
           onChange={(e) => setSnapshotQuery(e.target.value)}
           aria-label="Search inside snapshots"
@@ -488,11 +519,9 @@ export default function Timeline({
         </button>
         <select value={browser ?? ''} onChange={(e) => setBrowser(e.target.value || undefined)} aria-label="Browser">
           <option value="">All browsers</option>
-          <option value="chrome">Chrome</option>
-          <option value="edge">Edge</option>
-          <option value="firefox">Firefox</option>
-          <option value="brave">Brave</option>
-          <option value="opera">Opera</option>
+          {browserChoices.map((b) => (
+            <option key={b} value={b}>{b.charAt(0).toUpperCase() + b.slice(1)}</option>
+          ))}
         </select>
         <button className="btn small" onClick={() => void load()}>Refresh</button>
         <button

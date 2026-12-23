@@ -10,8 +10,8 @@ organized by area and numbered 1–500 so items can be referenced individually.
   `cd app && npm run typecheck && npm run build` to verify).
 - ◻ — planned / backlog; concrete enough to implement without further design.
 
-**Current count:** 119 of the 500 register items are marked implemented (in
-addition to the 20 new features listed below); the remaining 381 are concrete
+**Current count:** 129 of the 500 register items are marked implemented (in
+addition to the 20 new features listed below); the remaining 371 are concrete
 backlog items, not yet coded.
 
 The companion list of 20 new features delivered with this pass:
@@ -50,10 +50,10 @@ The companion list of 20 new features delivered with this pass:
 7. ✅ Add a **Restore all visible** action separate from "Restore all pinned".
 8. ✅ Support Shift-click range selection across visible rows.
 9. ✅ Add **Copy selected URLs** (newline-separated) for the current selection.
-10. ◻ Export the current filtered view to CSV directly from the toolbar.
+10. ✅ Export the current filtered view to CSV directly from the toolbar.
 11. ◻ Show a "already in list" duplicate badge for repeated URLs.
 12. ◻ Add a **Hide imported** quick toggle alongside pinned-only.
-13. ◻ Show exact close timestamps in a tooltip on relative times.
+13. ✅ Show exact close timestamps in a tooltip on relative times.
 14. ✅ Add `Ctrl+F` to focus the Recently Closed search box.
 15. ◻ Highlight matching search terms inside titles and domains.
 16. ◻ Make grouped-view banners sticky within the virtualized list.
@@ -77,7 +77,7 @@ The companion list of 20 new features delivered with this pass:
 31. ✅ Remember the last range, browser, dates and recovery-only state across launches.
 32. ◻ Restrict snapshot search to the current date range.
 33. ◻ Show per-window match counts in snapshot search results.
-34. ◻ Add `/` to focus the snapshot search box.
+34. ✅ Add `/` to focus the snapshot search box.
 35. ✅ Add **Copy URL** to preview tabs next to **Open**.
 36. ◻ Add **Open all tabs in window** with a confirmation showing the tab count.
 37. ◻ Show a "will be pruned soon" hint on snapshots passing a retention boundary.
@@ -92,7 +92,7 @@ The companion list of 20 new features delivered with this pass:
 46. ◻ Collapse empty windows in the preview (snapshots with zero-tab windows).
 47. ◻ Add internal deep links to a specific snapshot id.
 48. ◻ Add an optional auto-refresh interval for the Timeline list.
-49. ◻ Populate browser filter options from actual snapshot data instead of a static list.
+49. ✅ Populate browser filter options from actual snapshot data instead of a static list.
 50. ✅ Link the empty Timeline state to **Recover from the past**.
 
 ## 3. Snapshot comparison & reports (51–75)
@@ -115,11 +115,11 @@ The companion list of 20 new features delivered with this pass:
 66. ✅ Show added/removed/changed totals in the comparison header.
 67. ◻ Add an app deep link from exported reports back to the comparison.
 68. ◻ Include snapshot reason and recovery-point flags in reports.
-69. ◻ Warn when the two snapshots belong to different browsers/profiles.
+69. ✅ Warn when the two snapshots belong to different browsers/profiles.
 70. ◻ Auto-run the diff when both pickers change after the first compare.
 71. ◻ Page huge diffs instead of rendering every changed row.
 72. ◻ Add **Restore window** for an entire window from the comparison view.
-73. ◻ Support Enter in the comparison pickers to run the comparison.
+73. ✅ Support Enter in the comparison pickers to run the comparison.
 74. ◻ Return focus to the opener after closing the comparison dialog.
 75. ✅ Add an **Open exports folder** button next to report export actions.
 
@@ -326,9 +326,9 @@ The companion list of 20 new features delivered with this pass:
 253. ✅ Clamp `portableKeep` and normalize the folder path in `Settings::sanitize`.
 254. ✅ Tolerate older settings JSON without the new portable fields.
 255. ✅ Add a settings search/filter box.
-256. ◻ Add a **Reset to defaults** button with confirmation.
+256. ✅ Add a **Reset to defaults** button with confirmation.
 257. ✅ Add settings JSON import/export.
-258. ◻ Allow typing a custom capture interval value.
+258. ✅ Allow typing a custom capture interval value.
 259. ◻ Explain retention tiers with example counts in plain language.
 260. ◻ Add section navigation links at the top of Settings.
 261. ◻ Warn before leaving Settings with unsaved text edits.
@@ -438,8 +438,8 @@ The companion list of 20 new features delivered with this pass:
 353. ✅ Add comparison HTML/JSON report export.
 354. ✅ Show export paths in toast notifications.
 355. ◻ Add CSV import for closed-tab rows.
-356. ◻ Export the current filtered Recently Closed view.
-357. ◻ Export pinned-site history as CSV.
+356. ✅ Export the current filtered Recently Closed view.
+357. ✅ Export pinned-site history as CSV.
 358. ◻ Export the activity chart series as CSV.
 359. ◻ Export diagnostics as JSON.
 360. ◻ Add an optional UTF-8 BOM for Excel CSV compatibility.

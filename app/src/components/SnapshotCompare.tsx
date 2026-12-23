@@ -128,6 +128,13 @@ export default function SnapshotCompare({
     }
   }, [beforeId, afterId]);
 
+  const onPickerKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && beforeId !== null && afterId !== null && !loading) {
+      e.preventDefault();
+      void runCompare();
+    }
+  };
+
   const openTab = (tab: ComparisonTab) => {
     void api.openUrl(tab.url)
       .then(() => notify('Opened in your browser.'))
@@ -300,6 +307,7 @@ export default function SnapshotCompare({
               ref={beforeSelect}
               value={beforeId ?? ''}
               onChange={(e) => setBeforeId(e.target.value ? Number(e.target.value) : null)}
+              onKeyDown={onPickerKeyDown}
               aria-label="Before snapshot"
             >
               {snapshots.map((s) => (
@@ -325,6 +333,7 @@ export default function SnapshotCompare({
             <select
               value={afterId ?? ''}
               onChange={(e) => setAfterId(e.target.value ? Number(e.target.value) : null)}
+              onKeyDown={onPickerKeyDown}
               aria-label="After snapshot"
             >
               {snapshots.map((s) => (
@@ -365,6 +374,13 @@ export default function SnapshotCompare({
                   <b>After:</b> {fmtDateTime(result.after.takenMs)} · {result.after.browser}
                   {result.after.profile ? ` / ${result.after.profile}` : ''} · {result.after.tabCount} tabs / {result.after.windowCount} windows
                 </span>
+                {(result.before.browser !== result.after.browser ||
+                  result.before.profile !== result.after.profile) && (
+                  <span style={{ width: '100%', color: 'var(--warn)' }}>
+                    These snapshots come from different browsers or profiles — added/removed rows may reflect the
+                    profile change rather than real browsing changes.
+                  </span>
+                )}
                 {totals && (
                   <span style={{ width: '100%' }}>
                     <b>Totals:</b> {totals.added} added · {totals.removed} removed · {totals.changed} changed across{' '}

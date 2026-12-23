@@ -700,6 +700,16 @@ pub fn stat_browsers(conn: &Connection) -> Result<Vec<String>> {
     Ok(rows)
 }
 
+/// Distinct browsers that have recorded snapshots, so the Timeline's browser
+/// filter only offers browsers that actually appear in the vault.
+pub fn snapshot_browsers(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT browser FROM snapshots ORDER BY browser")?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 // ---------------------------------------------------------------------------
 // Pinned Vault
 // ---------------------------------------------------------------------------

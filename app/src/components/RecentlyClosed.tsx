@@ -132,19 +132,24 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const buildFilter = useCallback(
+    (limitValue: number) => ({
+      q: query.trim() || undefined,
+      pinnedOnly,
+      browser,
+      source: source || undefined,
+      dateFrom: rangeToFrom(range),
+      limit: limitValue,
+      offset: 0,
+    }),
+    [query, pinnedOnly, browser, source, range],
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const [page, batchList] = await Promise.all([
-        api.recentlyClosed({
-          q: query.trim() || undefined,
-          pinnedOnly,
-          browser,
-          source: source || undefined,
-          dateFrom: rangeToFrom(range),
-          limit,
-          offset: 0,
-        }),
+        api.recentlyClosed(buildFilter(limit)),
         api.importBatches().catch(() => [] as ImportBatchRow[]),
       ]);
       setRows(page.rows);
@@ -158,7 +163,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
     } finally {
       setLoading(false);
     }
-  }, [query, pinnedOnly, browser, source, range, limit]);
+  }, [buildFilter, limit]);
 
   useEffect(() => {
     const t = setTimeout(() => void load(), 180);
@@ -178,6 +183,16 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
   }, [pinnedOnly, browser, source, range, sort, grouped, skipOpen]);
 
   const [undoing, setUndoing] = useState<number | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const exportViewCsv = () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    void api
+      .exportClosedViewCsv(buildFilter(0), sort)
+      .then((path) => notify(`Filtered view CSV written to ${path}`))
+      .catch((e) => notify(`Export failed: ${String(e)}`))
+      .finally(() => setExportingCsv(false));
+  };
   const undoBatch = (batch: ImportBatchRow) => {
     if (undoing !== null) return;
     setUndoing(batch.id);
@@ -581,6 +596,14 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
             Clear filters
           </button>
         )}
+        <button
+          className="btn small"
+          disabled={exportingCsv || sortedRows.length === 0}
+          title="Write every row matching the current filters and sort order to exports/ as CSV"
+          onClick={exportViewCsv}
+        >
+          {exportingCsv ? 'Exporting…' : 'Export filtered CSV'}
+        </button>
         {sortedRows.length > 0 && (
           <button className="btn small" onClick={toggleAll}>
             {selected.size === sortedRows.length ? 'Clear selection' : 'Select all'}
@@ -695,7 +718,7 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
                       <div className="row-title" title={row.url}>{row.title || row.domain}</div>
                       <div className="row-meta">
                         <span className="domain">{row.domain}</span>
-                        <span>{fmtAge(row.closedMs)}</span>
+                        <span title={fmtDateTime(row.closedMs)}>{fmtAge(row.closedMs)}</span>
                         {row.activeMs > 0 && <span>{fmtMs(row.activeMs)} active</span>}
                         {row.pinned && <span className="badge pin">pinned</span>}
                         {row.groupName && (

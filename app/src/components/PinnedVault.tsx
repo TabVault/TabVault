@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type PinnedSiteRow, type RestoreMode } from '../api';
 import { Favicon, fmtDate, groupColor, copyToClipboard, loadStored, storeValue } from './Shared';
 import { notifyRestoreResult } from './restoreFeedback';
+import ActionMenu from './ActionMenu';
 
 type SortOrder = 'last' | 'first' | 'pins' | 'title' | 'domain';
 
@@ -134,6 +135,18 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
     void copyToClipboard(site.url)
       .then(() => notify('URL copied to the clipboard.'))
       .catch((e) => notify(`Could not copy URL: ${String(e)}`));
+  };
+
+  const copyTitle = (site: PinnedSiteRow) => {
+    void copyToClipboard(site.title || site.url)
+      .then(() => notify('Title copied to the clipboard.'))
+      .catch((e) => notify(`Could not copy title: ${String(e)}`));
+  };
+
+  const openSite = (site: PinnedSiteRow) => {
+    void api.openUrl(site.url)
+      .then(() => notify('Opened in your browser.'))
+      .catch((e) => notify(`Could not open URL: ${String(e)}`));
   };
 
   const copyVisibleUrls = () => {
@@ -295,6 +308,19 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
                 >
                   Copy
                 </button>
+                <ActionMenu
+                  label={`More actions for ${site.title || site.domain}`}
+                  actions={[
+                    { label: 'Open in browser', onSelect: () => openSite(site) },
+                    { label: 'Copy URL', onSelect: () => copyUrl(site) },
+                    { label: 'Copy title', onSelect: () => copyTitle(site) },
+                    {
+                      label: 'Restore pinned',
+                      onSelect: () => restoreOne(site),
+                      title: 'Open this site with the current restore options',
+                    },
+                  ]}
+                />
               </div>
             </div>
           ))}

@@ -3,6 +3,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 export type Screen =
+  | 'overview'
   | 'recently'
   | 'timeline'
   | 'pinned'
@@ -11,6 +12,7 @@ export type Screen =
   | 'settings';
 
 const ITEMS: { key: Screen; label: string; icon: string }[] = [
+  { key: 'overview', label: 'Overview', icon: '◈' },
   { key: 'recently', label: 'Recently Closed', icon: '↺' },
   { key: 'timeline', label: 'Timeline', icon: '◷' },
   { key: 'pinned', label: 'Pinned Vault', icon: '📌' },

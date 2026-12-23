@@ -66,7 +66,7 @@ export default function SnapshotCompare({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [workingTab, setWorkingTab] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<'html' | 'json' | null>(null);
+  const [exporting, setExporting] = useState<'html' | 'json' | 'csv' | 'print' | null>(null);
   const beforeSelect = useRef<HTMLSelectElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   useFocusTrap(open, panelRef, onClose);
@@ -153,11 +153,22 @@ export default function SnapshotCompare({
     ).finally(() => setWorkingTab(null));
   };
 
-  const exportReport = (format: 'html' | 'json') => {
+  const exportReport = (format: 'html' | 'json' | 'csv' | 'print') => {
     if (!result || exporting !== null) return;
     setExporting(format);
     void api.exportComparison(result.before.id, result.after.id, format)
-      .then((path) => notify(`Comparison report written to ${path}`))
+      .then(async (path) => {
+        if (format === 'print') {
+          notify(`Print layout written to ${path} — opening it for printing.`);
+          try {
+            await api.openUrl(path);
+          } catch (e) {
+            notify(`Could not open the print layout: ${String(e)}`);
+          }
+        } else {
+          notify(`Comparison report written to ${path}`);
+        }
+      })
       .catch((e) => notify(`Could not export report: ${String(e)}`))
       .finally(() => setExporting(null));
   };
@@ -344,6 +355,22 @@ export default function SnapshotCompare({
                   onClick={() => exportReport('json')}
                 >
                   {exporting === 'json' ? 'Exporting…' : 'Export JSON report'}
+                </button>
+                <button
+                  className="btn small"
+                  disabled={exporting !== null}
+                  title="Write added/removed/changed rows as CSV with before/after values"
+                  onClick={() => exportReport('csv')}
+                >
+                  {exporting === 'csv' ? 'Exporting…' : 'Export CSV report'}
+                </button>
+                <button
+                  className="btn small"
+                  disabled={exporting !== null}
+                  title="Write a print-friendly HTML layout and open it for printing"
+                  onClick={() => exportReport('print')}
+                >
+                  {exporting === 'print' ? 'Preparing…' : 'Print report'}
                 </button>
                 <button
                   className="btn small"

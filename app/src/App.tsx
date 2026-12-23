@@ -14,15 +14,17 @@ import MostUsed from './components/MostUsed';
 import Settings from './components/Settings';
 import Recover from './components/Recover';
 import GlobalSearch from './components/GlobalSearch';
+import Overview from './components/Overview';
 import ShortcutsHelp from './components/ShortcutsHelp';
 import { api, type Settings as SettingsData } from './api';
 import { notifyRestoreResult } from './components/restoreFeedback';
 
 const SCREENS: Screen[] = ['recently', 'timeline', 'pinned', 'mostused', 'recover', 'settings'];
+const ALL_SCREENS: Screen[] = ['overview', ...SCREENS];
 const SCREEN_PREF_KEY = 'tabvault.screen';
 
 function isScreen(value: unknown): value is Screen {
-  return typeof value === 'string' && (SCREENS as string[]).includes(value);
+  return typeof value === 'string' && (ALL_SCREENS as string[]).includes(value);
 }
 
 function initialScreen(): Screen {
@@ -198,6 +200,7 @@ export default function App() {
         stats={stats}
       />
       <main className="main">
+        {screen === 'overview' && <Overview notify={notify} onNavigate={setScreen} />}
         {screen === 'recently' && <RecentlyClosed notify={notify} />}
         {screen === 'timeline' && <Timeline notify={notify} />}
         {screen === 'pinned' && <PinnedVault notify={notify} />}

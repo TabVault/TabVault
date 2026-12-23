@@ -40,6 +40,9 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
   const [loading, setLoading] = useState(true);
   const [busyFile, setBusyFile] = useState<string | null>(null);
   const [imported, setImported] = useState<ImportOutcome[]>([]);
+  const [importFailures, setImportFailures] = useState<{ file: string; error: string }[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; file: string } | null>(null);
   const [filter, setFilter] = useState(initialView.filter);
   const [kindFilter, setKindFilter] = useState<KindFilter>(initialView.kindFilter);
 
@@ -66,6 +69,7 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
   };
 
   const importFile = async (file: SessionFileInfo, browser: string, profile: string) => {
+    if (busyFile !== null || batchProgress !== null) return;
     setBusyFile(file.path);
     try {
       const outcome =
@@ -75,10 +79,67 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
       setImported((prev) => [outcome, ...prev]);
       notify(`Imported ${outcome.itemsImported} entr${outcome.itemsImported === 1 ? 'y' : 'ies'} from ${outcome.file}.`);
     } catch (e) {
+      setImportFailures((prev) => [...prev, { file: file.name, error: String(e) }]);
       notify(`Import failed: ${String(e)}`);
     } finally {
       setBusyFile(null);
     }
+  };
+
+  const toggleSelected = (path: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  const allFiles = useMemo(
+    () =>
+      profiles.flatMap((profile) =>
+        profile.files.map((file) => ({
+          file,
+          browser: profile.browser,
+          profile: profile.profileDir,
+        })),
+      ),
+    [profiles],
+  );
+
+  const importSelected = async () => {
+    if (busyFile !== null || batchProgress !== null) return;
+    const chosen = allFiles.filter((entry) => selected.has(entry.file.path));
+    if (chosen.length === 0) return;
+    const ok = window.confirm(
+      `Import ${chosen.length} file${chosen.length === 1 ? '' : 's'}?\n\n` +
+        `Each file keeps its existing dedupe rules. A failure is reported without stopping the rest of the batch. ` +
+        `Files are copied before reading; the browser is never touched.`,
+    );
+    if (!ok) return;
+    setImportFailures([]);
+    let succeeded = 0;
+    let failed = 0;
+    for (let i = 0; i < chosen.length; i++) {
+      const { file, browser, profile } = chosen[i];
+      setBatchProgress({ current: i + 1, total: chosen.length, file: file.name });
+      setBusyFile(file.path);
+      try {
+        const outcome =
+          file.kind === 'chromium_history' || file.kind === 'firefox_places'
+            ? await api.importHistoryFile(file.path, browser, profile)
+            : await api.importSessionFile(file.path, browser, profile);
+        setImported((prev) => [outcome, ...prev]);
+        succeeded++;
+      } catch (e) {
+        failed++;
+        setImportFailures((prev) => [...prev, { file: file.name, error: String(e) }]);
+      }
+    }
+    setBusyFile(null);
+    setBatchProgress(null);
+    setSelected(new Set());
+    notify(`Batch import finished: ${succeeded} succeeded${failed > 0 ? `, ${failed} failed` : ''}.`);
   };
 
   const isHistoryKind = (kind: string) => kind === 'chromium_history' || kind === 'firefox_places';
@@ -110,6 +171,21 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
   }, [profiles, filter, kindFilter]);
 
   const totalFiles = profiles.reduce((n, p) => n + visibleFiles(p).length, 0);
+
+  const visiblePaths = useMemo(
+    () => filteredProfiles.flatMap(({ files }) => files.map((file) => file.path)),
+    [filteredProfiles],
+  );
+
+  const selectVisible = () => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const path of visiblePaths) next.add(path);
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelected(new Set());
 
   return (
     <div className="screen">
@@ -157,6 +233,35 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
           <span className="muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
             Showing {totalFiles.toLocaleString()} file{totalFiles === 1 ? '' : 's'}
           </span>
+          {visiblePaths.length > 0 && (
+            <button
+              className="btn small"
+              disabled={busyFile !== null}
+              title="Select every file currently visible"
+              onClick={selectVisible}
+            >
+              Select all visible
+            </button>
+          )}
+          {selected.size > 0 && (
+            <>
+              <button
+                className="btn small primary"
+                disabled={busyFile !== null}
+                title="Import all selected files one after another"
+                onClick={() => void importSelected()}
+              >
+                Import selected ({selected.size})
+              </button>
+              <button
+                className="btn small"
+                disabled={busyFile !== null}
+                onClick={clearSelection}
+              >
+                Clear selection
+              </button>
+            </>
+          )}
           {(filter || kindFilter !== 'all') && (
             <button
               className="btn small"
@@ -176,6 +281,12 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
         </div>
       ) : (
         <div className="list" style={{ padding: 14, overflow: 'auto' }}>
+          {batchProgress && (
+            <div className="card" style={{ marginBottom: 14, padding: '10px 14px' }}>
+              <span className="badge source">Batch import</span>{' '}
+              Importing {batchProgress.current} of {batchProgress.total}: <b>{batchProgress.file}</b>
+            </div>
+          )}
           {profiles.length > 0 && filteredProfiles.length === 0 && !loading && (
             <div className="empty">
               <h3>No files match this filter</h3>
@@ -221,6 +332,14 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
                     {shownSessions.map((file) => (
                       <div key={file.path} className="row" style={{ padding: '8px 12px', minHeight: 0, border: '1px solid var(--border)', borderRadius: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(file.path)}
+                          disabled={file.encrypted || busyFile !== null}
+                          onChange={() => toggleSelected(file.path)}
+                          aria-label={`Select ${file.name} for batch import`}
+                          title={file.encrypted ? 'Encrypted files cannot be batch imported; pick the Sessions/ mirror' : 'Select for batch import'}
+                        />
                         <div className="row-text" style={{ flex: 1 }}>
                           <div className="row-title" style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>{file.name}</div>
                           <div className="row-meta">
@@ -232,7 +351,7 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                         </div>
                         <button
                           className="btn small primary"
-                          disabled={file.encrypted || busyFile === file.path}
+                          disabled={file.encrypted || busyFile !== null}
                           onClick={() => void importFile(file, profile.browser, profile.profileDir)}
                           title={file.encrypted ? 'This file is App-Bound Encrypted; pick the cleartext Sessions/ mirror instead.' : 'Import this file into TabVault'}
                         >
@@ -250,6 +369,14 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     {shownHistory.map((file) => (
                       <div key={file.path} className="row" style={{ padding: '8px 12px', minHeight: 0, border: '1px solid var(--border)', borderRadius: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(file.path)}
+                          disabled={busyFile !== null}
+                          onChange={() => toggleSelected(file.path)}
+                          aria-label={`Select ${file.name} for batch import`}
+                          title="Select for batch import"
+                        />
                         <div className="row-text" style={{ flex: 1 }}>
                           <div className="row-title" style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>{file.name}</div>
                           <div className="row-meta">
@@ -260,7 +387,7 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
                         </div>
                         <button
                           className="btn small"
-                          disabled={busyFile === file.path}
+                          disabled={busyFile !== null}
                           onClick={() => void importFile(file, profile.browser, profile.profileDir)}
                         >
                           {busyFile === file.path ? 'Seeding…' : 'Seed stats'}
@@ -293,6 +420,21 @@ export default function Recover({ notify }: { notify: (msg: string) => void }) {
               ))}
               <p className="muted" style={{ marginBottom: 0 }}>Imported tabs appear in <b>Recently Closed</b> with a source badge.
                 Files are filtered to skip this browser's unusable entries.</p>
+            </div>
+          )}
+
+          {importFailures.length > 0 && (
+            <div className="card">
+              <h2>Import failures</h2>
+              {importFailures.map((failure, i) => (
+                <div key={i} className="row" style={{ minHeight: 0, padding: '6px 4px' }}>
+                  <div className="row-text" style={{ flex: 1 }}>
+                    <span style={{ fontFamily: 'Consolas, monospace' }}>{failure.file}</span>
+                    <span className="muted"> — {failure.error}</span>
+                  </div>
+                  <span className="badge low">failed</span>
+                </div>
+              ))}
             </div>
           )}
         </div>

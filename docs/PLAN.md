@@ -1,6 +1,6 @@
 # TabVault — Plan
 
-## Status (M0–M13 build complete and verified end-to-end)
+## Status (M0–M14 build complete and verified end-to-end)
 
 - [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
@@ -76,6 +76,15 @@
       for search, shortcuts and comparison dialogs, plus sidebar
       Up/Down/Home/End navigation and visible focus rings. Enhancement register
       now shows 101 implemented items with the remaining 399 planned.
+- [x] **M14** — Comparison exports, batch recovery, menus & overview:
+      comparison **CSV** export with snapshot metadata and a **print layout**
+      that opens the browser print dialog; **multi-select batch import** in
+      Recover with progress, per-file results and partial-failure reporting; a
+      portal-based keyboard-accessible **⋯ action menu** on Recently Closed
+      rows and Pinned Vault cards; and a local **Overview** dashboard (today's
+      counts, pending restore requests, backup health, recent activity, quick
+      actions including on-demand snapshot capture via the extension). Register
+      now shows 109 implemented items with the remaining 391 planned.
 
 ### Verified end-to-end on this machine
 

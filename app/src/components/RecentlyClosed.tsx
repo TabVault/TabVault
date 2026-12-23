@@ -12,6 +12,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { api, type ClosedTabRow, type ImportBatchRow, type RestoreMode } from '../api';
 import { Favicon, fmtAge, fmtDateTime, fmtMs, sourceLabel, groupColor, copyToClipboard, loadStored, storeValue } from './Shared';
 import { notifyRestoreResult } from './restoreFeedback';
+import ActionMenu from './ActionMenu';
 
 type Range = 'all' | '24h' | '7d' | '30d';
 type SourceFilter = '' | 'extension' | 'chromium_snss' | 'firefox_sessionstore' | 'chromium_history' | 'firefox_places' | 'import';
@@ -711,6 +712,43 @@ export default function RecentlyClosed({ notify }: { notify: (msg: string) => vo
                       </>
                     )}
                     <button className="btn small primary" onClick={() => void restoreOne(row, false)}>Restore</button>
+                    <ActionMenu
+                      label={`More actions for ${row.title || row.domain}`}
+                      actions={[
+                        { label: 'Copy URL', onSelect: () => copyRowUrl(row) },
+                        { label: 'Open in browser', onSelect: () => openRow(row) },
+                        {
+                          label: 'Restore in new window',
+                          onSelect: () => restoreOne(row, true),
+                          title: 'Open this tab in a new window',
+                        },
+                        {
+                          label: 'Restore here',
+                          onSelect: () => restoreOne(row, false),
+                          title: 'Open this tab in the current window',
+                        },
+                        ...(row.partOfClosedWindow && row.windowEventId != null
+                          ? [
+                              { label: 'Restore window', onSelect: () => restoreWindowOf(row, true) },
+                              { label: 'Window here', onSelect: () => restoreWindowOf(row, false) },
+                            ]
+                          : []),
+                        ...(row.sourceBatchId != null &&
+                        batches.some((b) => b.id === row.sourceBatchId && b.status !== 'undone')
+                          ? [
+                              {
+                                label: 'Undo import',
+                                onSelect: () => {
+                                  const batch = batches.find((b) => b.id === row.sourceBatchId);
+                                  if (batch) undoBatch(batch);
+                                },
+                                disabled: undoing !== null,
+                                title: "Remove only this import batch's rows",
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
                   </div>
                 </div>
               );

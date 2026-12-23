@@ -152,6 +152,80 @@ fn dashboard(state: tauri::State<'_, AppState>) -> Result<query::DashboardStats,
     query::dashboard_stats(db.conn()).map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewStats {
+    pub today_snapshots: i64,
+    pub today_closed_tabs: i64,
+    pub today_closed_windows: i64,
+    pub pending_restores: i64,
+    pub total_snapshots: i64,
+    pub total_closed_tabs: i64,
+    pub audit_entries: Vec<AuditEntry>,
+}
+
+/// Compact local overview for the dashboard screen.
+#[tauri::command]
+fn overview(state: tauri::State<'_, AppState>) -> Result<OverviewStats, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let conn = db.conn();
+    let start = tv_core::time::local_day_start_ms(tv_core::time::now_ms());
+    let today_snapshots: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM snapshots WHERE taken_ms >= ?1",
+            [start],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let today_closed_tabs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM closed_tab_events WHERE closed_ms >= ?1",
+            [start],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let today_closed_windows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM closed_window_events WHERE closed_ms >= ?1",
+            [start],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let pending_restores: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM restore_requests WHERE status IN ('pending', 'sent')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let total_snapshots: i64 = conn
+        .query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))
+        .unwrap_or(0);
+    let total_closed_tabs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM closed_tab_events", [], |r| r.get(0))
+        .unwrap_or(0);
+    let mut audit_entries: Vec<AuditEntry> = db.get_setting(AUDIT_LOG_KEY);
+    audit_entries.truncate(5);
+    Ok(OverviewStats {
+        today_snapshots,
+        today_closed_tabs,
+        today_closed_windows,
+        pending_restores,
+        total_snapshots,
+        total_closed_tabs,
+        audit_entries,
+    })
+}
+
+/// Asks the browser extension to take a snapshot on its next poll.
+#[tauri::command]
+fn snapshot_now(state: tauri::State<'_, AppState>) -> Result<i64, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    enqueue_restore(&db, "capture_now", serde_json::json!({}))
+}
+
 #[tauri::command]
 fn browser_profiles(state: tauri::State<'_, AppState>) -> Result<Vec<query::BrowserProfileRow>, String> {
     let guard = db(&state)?;
@@ -650,7 +724,7 @@ fn fmt_local_ms(ms: i64) -> String {
         .unwrap_or_else(|| ms.to_string())
 }
 
-fn comparison_report_html(c: &SnapshotComparison) -> String {
+fn comparison_report_html(c: &SnapshotComparison, print_layout: bool) -> String {
     use std::fmt::Write;
     let (mut added, mut removed, mut changed) = (0usize, 0usize, 0usize);
     for w in &c.windows {
@@ -663,10 +737,13 @@ fn comparison_report_html(c: &SnapshotComparison) -> String {
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     html.push_str("<title>TabVault snapshot comparison</title>\n<style>");
     html.push_str(
-        "body{font-family:Segoe UI,system-ui,-apple-system,sans-serif;margin:24px;line-height:1.45;color:#1f2328;background:#f6f8fa}h1{font-size:22px}h2{font-size:16px;margin:0 0 8px}h3{font-size:13px;margin:12px 0 4px}.card{background:#fff;border:1px solid #d0d7de;border-radius:10px;padding:16px;margin:0 0 14px}.muted{color:#59636e;font-size:12px}.badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid #d0d7de;margin-right:4px}.added{color:#1a7f37;border-color:#1a7f37}.removed{color:#cf222e;border-color:#cf222e}.changed{color:#9a6700;border-color:#9a6700}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d0d7de;padding:5px 8px;text-align:left;vertical-align:top;font-size:12px}th{background:#f6f8fa}ul{margin:6px 0;padding-left:20px}.tab{margin:4px 0}.tab small{color:#59636e;display:block;word-break:break-all}",
+        "body{font-family:Segoe UI,system-ui,-apple-system,sans-serif;margin:24px;line-height:1.45;color:#1f2328;background:#f6f8fa}h1{font-size:22px}h2{font-size:16px;margin:0 0 8px}h3{font-size:13px;margin:12px 0 4px}.card{background:#fff;border:1px solid #d0d7de;border-radius:10px;padding:16px;margin:0 0 14px}.muted{color:#59636e;font-size:12px}.badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid #d0d7de;margin-right:4px}.added{color:#1a7f37;border-color:#1a7f37}.removed{color:#cf222e;border-color:#cf222e}.changed{color:#9a6700;border-color:#9a6700}table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d0d7de;padding:5px 8px;text-align:left;vertical-align:top;font-size:12px}th{background:#f6f8fa}ul{margin:6px 0;padding-left:20px}.tab{margin:4px 0}.tab small{color:#59636e;display:block;word-break:break-all}.print-note{font-weight:600;color:#9a6700}@media print{body{margin:0;background:#fff;color:#000}.card{border-color:#999;break-inside:avoid;page-break-inside:avoid;box-shadow:none}.no-print{display:none}}",
     );
     html.push_str("</style></head><body>\n");
     html.push_str("<h1>TabVault snapshot comparison</h1>\n");
+    if print_layout {
+        html.push_str("<p class=\"print-note\">Print layout — the browser print dialog opens automatically when this file opens.</p>\n");
+    }
     html.push_str("<p class=\"muted\">Generated locally by TabVault — no data left this machine.</p>\n");
     html.push_str("<div class=\"card\"><h2>Summary</h2><table><tr><th></th><th>Before</th><th>After</th></tr>");
     let _ = write!(
@@ -771,8 +848,111 @@ fn comparison_report_html(c: &SnapshotComparison) -> String {
         }
         html.push_str("</div>\n");
     }
+    if print_layout {
+        html.push_str("<script>window.addEventListener('load',function(){window.print();});</script>\n");
+    }
     html.push_str("</body></html>\n");
     html
+}
+
+fn comparison_csv(c: &SnapshotComparison) -> String {
+    let mut out = String::from(
+        "result,windowId,beforeSnapshotId,beforeCapturedMs,beforeBrowser,beforeProfile,afterSnapshotId,afterCapturedMs,afterBrowser,afterProfile,tabIndex,url,title,pinned,groupName,field,beforeValue,afterValue\n",
+    );
+    let before_ms = c.before.taken_ms.to_string();
+    let after_ms = c.after.taken_ms.to_string();
+    let before_id = c.before.id.to_string();
+    let after_id = c.after.id.to_string();
+    let emit = |out: &mut String,
+                result: &str,
+                window_id: &str,
+                tab_index: &str,
+                url: &str,
+                title: &str,
+                pinned: &str,
+                group: &str,
+                field: &str,
+                before_value: &str,
+                after_value: &str| {
+        let fields = [
+            csv_field(result),
+            csv_field(window_id),
+            before_id.clone(),
+            before_ms.clone(),
+            csv_field(&c.before.browser),
+            csv_field(&c.before.profile),
+            after_id.clone(),
+            after_ms.clone(),
+            csv_field(&c.after.browser),
+            csv_field(&c.after.profile),
+            csv_field(tab_index),
+            csv_field(url),
+            csv_field(title),
+            csv_field(pinned),
+            csv_field(group),
+            csv_field(field),
+            csv_field(before_value),
+            csv_field(after_value),
+        ];
+        out.push_str(&fields.join(","));
+        out.push('\n');
+    };
+    for w in &c.windows {
+        if w.window_added {
+            emit(out, "window_added", &w.window_id, "", "", "", "", "", "", "", "");
+        }
+        if w.window_removed {
+            emit(out, "window_removed", &w.window_id, "", "", "", "", "", "", "", "");
+        }
+        for tab in &w.added {
+            emit(
+                out,
+                "added",
+                &w.window_id,
+                &tab.tab_index.to_string(),
+                &tab.url,
+                &tab.title,
+                if tab.pinned { "true" } else { "false" },
+                tab.group_name.as_deref().unwrap_or(""),
+                "",
+                "",
+                "",
+            );
+        }
+        for tab in &w.removed {
+            emit(
+                out,
+                "removed",
+                &w.window_id,
+                &tab.tab_index.to_string(),
+                &tab.url,
+                &tab.title,
+                if tab.pinned { "true" } else { "false" },
+                tab.group_name.as_deref().unwrap_or(""),
+                "",
+                "",
+                "",
+            );
+        }
+        for change in &w.changed {
+            for value in &change.values {
+                emit(
+                    out,
+                    "changed",
+                    &w.window_id,
+                    &change.after.tab_index.to_string(),
+                    &change.after.url,
+                    &change.after.title,
+                    if change.after.pinned { "true" } else { "false" },
+                    change.after.group_name.as_deref().unwrap_or(""),
+                    &value.field,
+                    &value.before,
+                    &value.after,
+                );
+            }
+        }
+    }
+    out
 }
 
 /// Writes the comparison as a standalone HTML or JSON report into exports/.
@@ -797,11 +977,22 @@ fn export_comparison(
         }
         "html" | "htm" => {
             let path = exports_dir()?.join(format!("tabvault-compare-{stamp}.html"));
-            std::fs::write(&path, comparison_report_html(&comparison))
+            std::fs::write(&path, comparison_report_html(&comparison, false))
                 .map_err(|e| e.to_string())?;
             Ok(path.display().to_string())
         }
-        other => Err(format!("unsupported report format '{other}' — use html or json")),
+        "print" => {
+            let path = exports_dir()?.join(format!("tabvault-compare-{stamp}-print.html"));
+            std::fs::write(&path, comparison_report_html(&comparison, true))
+                .map_err(|e| e.to_string())?;
+            Ok(path.display().to_string())
+        }
+        "csv" => {
+            let path = exports_dir()?.join(format!("tabvault-compare-{stamp}.csv"));
+            std::fs::write(&path, comparison_csv(&comparison)).map_err(|e| e.to_string())?;
+            Ok(path.display().to_string())
+        }
+        other => Err(format!("unsupported report format '{other}' — use html, print, csv or json")),
     }
 }
 
@@ -3866,6 +4057,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             dashboard,
+            overview,
+            snapshot_now,
             import_batches,
             import_batch_counts,
             undo_import_batch,

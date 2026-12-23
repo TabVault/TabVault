@@ -10,8 +10,8 @@ organized by area and numbered 1–500 so items can be referenced individually.
   `cd app && npm run typecheck && npm run build` to verify).
 - ◻ — planned / backlog; concrete enough to implement without further design.
 
-**Current count:** 101 of the 500 register items are marked implemented (in
-addition to the 20 new features listed below); the remaining 399 are concrete
+**Current count:** 109 of the 500 register items are marked implemented (in
+addition to the 20 new features listed below); the remaining 391 are concrete
 backlog items, not yet coded.
 
 The companion list of 20 new features delivered with this pass:
@@ -60,7 +60,7 @@ The companion list of 20 new features delivered with this pass:
 17. ◻ Allow closed-window groups to collapse and expand.
 18. ◻ Add a per-row "Why was this recorded?" provenance popover.
 19. ◻ Add an "unpinned only" state to the pinned filter.
-20. ◻ Add **Undo import** to a per-row overflow menu when a batch id exists.
+20. ✅ Add **Undo import** to a per-row overflow menu when a batch id exists.
 21. ✅ Confirm before restoring more than 20 tabs at once.
 22. ◻ Add a per-row "Restore here" action in addition to the current-window bulk button.
 23. ◻ Show the original tab position in row details.
@@ -101,11 +101,11 @@ The companion list of 20 new features delivered with this pass:
 52. ✅ Export the comparison as JSON into `exports/`.
 53. ✅ Keep the HTML report fully self-contained (inline CSS, no network requests).
 54. ✅ Show the exported report path in a toast.
-55. ◻ Add CSV export for comparisons.
+55. ✅ Add CSV export for comparisons.
 56. ◻ Make report tab URLs clickable links.
 57. ◻ Add per-change collapse/expand for long changed-field tables.
 58. ◻ Include app version and export timestamp metadata in reports.
-59. ◻ Add print-friendly page styles to the HTML report.
+59. ✅ Add print-friendly page styles to the HTML report.
 60. ◻ Add **Copy summary** to the clipboard from the comparison view.
 61. ◻ Filter changes by field type (URL, title, pinned, group, order).
 62. ◻ Flag windows whose only difference is tab reordering.
@@ -146,7 +146,7 @@ The companion list of 20 new features delivered with this pass:
 94. ◻ Add a "hide from pinned vault" suppression flag.
 95. ◻ Track restore counts per pinned site.
 96. ◻ Show a consistent favicon letter fallback when favicon loading fails.
-97. ◻ Add **Copy title** next to **Copy URL**.
+97. ✅ Add **Copy title** beside **Copy URL** (in the pinned-site action menu).
 98. ◻ Add batch copy URLs for a selection of pinned sites.
 99. ◻ Export pinned history as JSON.
 100. ◻ Virtualize the pinned grid for very large histories.
@@ -215,15 +215,15 @@ The companion list of 20 new features delivered with this pass:
 154. ✅ Show a filtered empty state with a clear-filters action.
 155. ✅ Match files against the profile's browser/display name/path.
 156. ◻ Sort recovered files by modified time (newest first) by default.
-157. ◻ Support selecting multiple files and importing them sequentially.
+157. ✅ Support selecting multiple files and importing them sequentially.
 158. ◻ Show detected browser versions when available.
 159. ◻ Summarize encrypted/unreadable files in a filter summary.
 160. ✅ Remember Recover filter preferences.
 161. ◻ Add `/` to focus the file filter.
 162. ◻ Make profile cards collapsible.
 163. ◻ Show the last import time for each file that has been imported.
-164. ◻ Show per-file import progress while a large file is read.
-165. ◻ Add a batch "import history + sessions" action with confirmation.
+164. ✅ Show per-file import progress while a large file is read.
+165. ✅ Add a batch "import history + sessions" action with confirmation.
 166. ◻ Add an "only importable files" toggle.
 167. ◻ Add a copy-path button for profile and file paths.
 168. ✅ Add an "open profile folder" button.
@@ -532,7 +532,7 @@ The companion list of 20 new features delivered with this pass:
 438. ◻ Standardize "copied" toast wording across screens.
 439. ◻ Show the active filter count on filter buttons.
 440. ◻ Add keyboard-hint chips to empty states.
-441. ◻ Restore focus after overlays close.
+441. ✅ Restore focus after overlays close.
 442. ◻ Improve layout at narrow window widths.
 443. ◻ Verify icon crispness at high DPI.
 444. ◻ Audit color contrast in both themes.

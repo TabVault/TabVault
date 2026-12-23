@@ -438,6 +438,16 @@ export interface AuditEntry {
   message: string;
 }
 
+export interface OverviewStats {
+  todaySnapshots: number;
+  todayClosedTabs: number;
+  todayClosedWindows: number;
+  pendingRestores: number;
+  totalSnapshots: number;
+  totalClosedTabs: number;
+  auditEntries: AuditEntry[];
+}
+
 export interface VacuumOutcome {
   beforeBytes: number;
   afterBytes: number;
@@ -446,6 +456,8 @@ export interface VacuumOutcome {
 
 export const api = {
   dashboard: () => invoke<DashboardStats>('dashboard'),
+  overview: () => invoke<OverviewStats>('overview'),
+  snapshotNow: () => invoke<number>('snapshot_now'),
   browserProfiles: () => invoke<BrowserProfileRow[]>('browser_profiles'),
   recentlyClosed: (filter: ClosedTabFilter) => invoke<ClosedTabPage>('recently_closed', { filter }),
   closedWindows: (browser?: string, limit = 100, offset = 0) =>
@@ -464,7 +476,7 @@ export const api = {
   snapshotDetail: (snapshotId: number) => invoke<BrowserSnapshot | null>('snapshot_detail', { snapshotId }),
   compareSnapshots: (beforeId: number, afterId: number) =>
     invoke<SnapshotComparison>('compare_snapshots', { beforeId, afterId }),
-  exportComparison: (beforeId: number, afterId: number, format: 'html' | 'json') =>
+  exportComparison: (beforeId: number, afterId: number, format: 'html' | 'json' | 'csv' | 'print') =>
     invoke<string>('export_comparison', { beforeId, afterId, format }),
   searchSnapshots: (query: string, limit = 200) =>
     invoke<SnapshotTabHit[]>('search_snapshots', { query, limit }),

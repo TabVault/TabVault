@@ -272,6 +272,12 @@ host.onMessage(async (message) => {
         }
       }
       for (const job of message.jobs) {
+        if (job.action === 'capture_now') {
+          // On-demand snapshot requested from the desktop app.
+          await capture('manual');
+          await host.send({ type: 'restoreDone', jobId: job.id, error: null });
+          continue;
+        }
         const error = await runRestoreJob(job);
         await host.send({ type: 'restoreDone', jobId: job.id, error: error ?? null });
       }

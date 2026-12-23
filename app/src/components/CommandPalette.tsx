@@ -187,6 +187,22 @@ export default function CommandPalette({
       },
     },
     {
+      id: 'action-export-snapshot',
+      group: 'Actions',
+      label: 'Export latest snapshot tabs as CSV',
+      description: 'Write the newest snapshot metadata and captured tabs into exports/',
+      keywords: 'export snapshot csv tabs latest',
+      run: () => {
+        void api.timeline(undefined, undefined, undefined, 1, 0)
+          .then((rows) => {
+            if (!rows[0]) throw new Error('no snapshots recorded yet');
+            return api.exportSnapshotCsv(rows[0].id);
+          })
+          .then((path) => notify(`Snapshot tabs CSV written to ${path}`))
+          .catch((e) => notify(`Snapshot export failed: ${String(e)}`));
+      },
+    },
+    {
       id: 'action-open-exports',
       group: 'Actions',
       label: 'Open exports folder',

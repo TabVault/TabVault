@@ -1,7 +1,7 @@
 // Settings: capture cadence, retention tiers, exclusions, theme, backup.
 // The vault stays the single source of truth; the extension reads these via poll.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   type AuditEntry,
@@ -85,6 +85,9 @@ export default function Settings({
   const [settingsExporting, setSettingsExporting] = useState(false);
   const [settingsImportPreview, setSettingsImportPreview] = useState<SettingsImportPreview | null>(null);
   const [settingsApplying, setSettingsApplying] = useState(false);
+  const [settingsQuery, setSettingsQuery] = useState('');
+  const [settingsMatchCount, setSettingsMatchCount] = useState(0);
+  const settingsGridRef = useRef<HTMLDivElement>(null);
 
   const loadBackups = useCallback(async () => {
     setBackupsLoading(true);
@@ -224,6 +227,30 @@ export default function Settings({
       );
     });
   }, [auditLog, auditQuery, auditActionFilter, auditResultFilter, auditEncryptedOnly]);
+
+  const settingsLoaded = settings !== null;
+
+  useEffect(() => {
+    const root = settingsGridRef.current;
+    if (!root) return;
+    const q = settingsQuery.trim().toLowerCase();
+    const sections = Array.from(root.querySelectorAll<HTMLElement>(':scope > section.card'));
+    let first: HTMLElement | null = null;
+    let visibleCount = 0;
+    for (const section of sections) {
+      const text = (section.textContent ?? '').toLowerCase();
+      const matches = !q || text.includes(q);
+      section.style.display = matches ? '' : 'none';
+      if (matches) {
+        visibleCount++;
+        if (!first) first = section;
+      }
+    }
+    setSettingsMatchCount(visibleCount);
+    if (q && first) {
+      first.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [settingsQuery, settingsLoaded]);
 
   const refreshPreview = () => {
     void api.retentionPreview().then(setPreview).catch(() => setPreview(null));
@@ -791,10 +818,34 @@ export default function Settings({
 
   return (
     <div className="screen" style={{ overflow: 'hidden' }}>
-      <div className="screen-header">
+      <div className="screen-header" style={{ gap: 8 }}>
         <h1>Settings</h1>
+        <input
+          type="search"
+          placeholder="Search settings…"
+          value={settingsQuery}
+          onChange={(e) => setSettingsQuery(e.target.value)}
+          aria-label="Search settings"
+          spellCheck={false}
+          style={{ marginLeft: 'auto', minWidth: 220 }}
+        />
+        {settingsQuery.trim() && (
+          <button className="btn small" onClick={() => setSettingsQuery('')}>Clear</button>
+        )}
+        {settingsQuery.trim() && settingsMatchCount > 0 && (
+          <span className="muted" style={{ fontSize: 11.5 }}>
+            {settingsMatchCount} section{settingsMatchCount === 1 ? '' : 's'}
+          </span>
+        )}
       </div>
-      <div className="settings-grid">
+      {settingsQuery.trim() && settingsMatchCount === 0 && (
+        <div className="empty" style={{ padding: 24 }}>
+          <h3>No settings match “{settingsQuery.trim()}”</h3>
+          <p>Try a different word, or clear the search to see every section again.</p>
+          <button className="btn" onClick={() => setSettingsQuery('')}>Clear search</button>
+        </div>
+      )}
+      <div className="settings-grid" ref={settingsGridRef}>
         <section className="card">
           <h2>Recording</h2>
           <div className="form-row">
@@ -1137,13 +1188,35 @@ export default function Settings({
               <div style={{ minWidth: 0 }}>
                 <div className="label">Backup preview: {backupPreview.name}</div>
                 {backupPreview.readable ? (
-                  <div className="help">
-                    {backupPreview.snapshots.toLocaleString()} snapshot{backupPreview.snapshots === 1 ? '' : 's'} ·{' '}
-                    {backupPreview.snapshotTabs.toLocaleString()} captured tab{backupPreview.snapshotTabs === 1 ? '' : 's'} ·{' '}
-                    {backupPreview.closedTabs.toLocaleString()} closed tab{backupPreview.closedTabs === 1 ? '' : 's'} ·{' '}
-                    {backupPreview.closedWindows.toLocaleString()} closed window{backupPreview.closedWindows === 1 ? '' : 's'}<br />
-                    Schema v{backupPreview.schemaVersion} · {backupPreview.encrypted ? 'encrypted' : 'plaintext'} · read-only preview, nothing changed
-                  </div>
+                  <>
+                    <div className="help">
+                      {backupPreview.snapshots.toLocaleString()} snapshot{backupPreview.snapshots === 1 ? '' : 's'} ·{' '}
+                      {backupPreview.snapshotTabs.toLocaleString()} captured tab{backupPreview.snapshotTabs === 1 ? '' : 's'} ·{' '}
+                      {backupPreview.closedTabs.toLocaleString()} closed tab{backupPreview.closedTabs === 1 ? '' : 's'} ·{' '}
+                      {backupPreview.closedWindows.toLocaleString()} closed window{backupPreview.closedWindows === 1 ? '' : 's'}<br />
+                      Schema v{backupPreview.schemaVersion} · {backupPreview.encrypted ? 'encrypted' : 'plaintext'} · read-only preview, nothing changed
+                    </div>
+                    {backupPreview.sampleTabs.length > 0 ? (
+                      <div style={{ marginTop: 8 }}>
+                        <div className="muted" style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                          Sample tabs from the newest snapshot
+                        </div>
+                        <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 11.5 }}>
+                          {backupPreview.sampleTabs.map((tab, i) => (
+                            <li key={`${tab.windowId}-${i}-${tab.url}`} style={{ wordBreak: 'break-word' }}>
+                              {tab.title || tab.url}{' '}
+                              {tab.pinned && <span className="badge pin">pinned</span>}
+                              <span className="muted"> — {tab.url}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : (
+                      <div className="help" style={{ marginTop: 6 }}>
+                        No captured tabs are available in this backup yet.
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="help" style={{ color: 'var(--warn)' }}>{backupPreview.error}</div>
                 )}

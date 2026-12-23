@@ -10,8 +10,8 @@ organized by area and numbered 1–500 so items can be referenced individually.
   `cd app && npm run typecheck && npm run build` to verify).
 - ◻ — planned / backlog; concrete enough to implement without further design.
 
-**Current count:** 110 of the 500 register items are marked implemented (in
-addition to the 20 new features listed below); the remaining 390 are concrete
+**Current count:** 113 of the 500 register items are marked implemented (in
+addition to the 20 new features listed below); the remaining 387 are concrete
 backlog items, not yet coded.
 
 The companion list of 20 new features delivered with this pass:
@@ -84,7 +84,7 @@ The companion list of 20 new features delivered with this pass:
 38. ◻ Add a calendar button that jumps the list to a chosen date.
 39. ◻ Add "compare with first/last in range" shortcuts to the compare picker.
 40. ◻ Show added/removed/changed counts on the preview header.
-41. ◻ Export the selected snapshot's tabs to CSV.
+41. ✅ Export the selected snapshot's tabs to CSV.
 42. ◻ Page very large snapshot windows instead of rendering every tab at once.
 43. ◻ Pin the selected snapshot preview while scrolling the list.
 44. ◻ Allow snapshot search to filter pinned tabs only.
@@ -133,7 +133,7 @@ The companion list of 20 new features delivered with this pass:
 81. ◻ Show a small pin-count history sparkline per site.
 82. ◻ Show the last snapshot in which a site was seen pinned.
 83. ◻ Add a "never restored" filter.
-84. ◻ Support bulk restore of selected pinned sites.
+84. ✅ Support bulk restore of selected pinned sites.
 85. ◻ Confirm before **Re-pin everything ever pinned** with the exact count.
 86. ◻ Add a "restore into current window" option for pinned sites.
 87. ◻ Show per-site pin history details (first/last/count timeline).
@@ -325,7 +325,7 @@ The companion list of 20 new features delivered with this pass:
 252. ✅ Add portable schedule fields to the persisted settings model.
 253. ✅ Clamp `portableKeep` and normalize the folder path in `Settings::sanitize`.
 254. ✅ Tolerate older settings JSON without the new portable fields.
-255. ◻ Add a settings search/filter box.
+255. ✅ Add a settings search/filter box.
 256. ◻ Add a **Reset to defaults** button with confirmation.
 257. ✅ Add settings JSON import/export.
 258. ◻ Allow typing a custom capture interval value.

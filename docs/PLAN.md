@@ -1,6 +1,6 @@
 # TabVault — Plan
 
-## Status (M0–M15 build complete and verified end-to-end)
+## Status (M0–M16 build complete and verified end-to-end)
 
 - [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
@@ -92,6 +92,14 @@
       apply; and a dismissible **first-run setup checklist** on Overview with
       extension/snapshot/backup/encryption detection and direct actions.
       Register now shows 110 implemented items with the remaining 390 planned.
+- [x] **M16** — Final polish: **Settings search** that filters sections by
+      labels/help and scrolls to the first match without unmounting controls;
+      **Pinned Vault bulk selection** with checkboxes, Select all visible,
+      Clear selection and one-request bulk restore; **Timeline snapshot CSV
+      export** (metadata, windows, pins, groups) plus a command-palette action
+      for the latest snapshot; and **sample tabs** in the backup preview with a
+      clear no-tabs message. Register now shows 113 implemented items with the
+      remaining 387 planned.
 
 ### Verified end-to-end on this machine
 

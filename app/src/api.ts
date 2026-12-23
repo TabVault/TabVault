@@ -376,6 +376,7 @@ export interface BackupPreview {
   closedTabs: number;
   closedWindows: number;
   schemaVersion: number;
+  sampleTabs: { title: string; url: string; windowId: string; pinned: boolean }[];
   error: string;
 }
 
@@ -515,6 +516,8 @@ export const api = {
   pinnedVault: (browser?: string) => invoke<PinnedSiteRow[]>('pinned_vault', { browser }),
   repinAll: (mode: RestoreMode, scope: 'current' | 'all' = 'current') => invoke<number>('repin_all', { mode, scope }),
   restorePinnedSite: (id: number, mode: RestoreMode) => invoke<number>('restore_pinned_site', { id, mode }),
+  restorePinnedSites: (ids: number[], mode: RestoreMode) =>
+    invoke<number>('restore_pinned_sites', { ids, mode }),
   globalSearch: (query: string, limit = 30) => invoke<SearchHit[]>('global_search', { query, limit }),
   settingsGet: () => invoke<Settings>('settings_get'),
   settingsSet: (settings: Settings) => invoke<void>('settings_set', { settings }),
@@ -559,6 +562,8 @@ export const api = {
   vacuumDatabase: () => invoke<VacuumOutcome>('vacuum_database'),
   exportCsv: () => invoke<string>('export_csv'),
   exportSnapshotsCsv: () => invoke<string>('export_snapshots_csv'),
+  exportSnapshotCsv: (snapshotId: number) =>
+    invoke<string>('export_snapshot_csv', { snapshotId }),
   importBatches: () => invoke<ImportBatchRow[]>('import_batches'),
   importBatchCounts: (batchId: number) => invoke<ImportBatchCounts>('import_batch_counts', { batchId }),
   undoImportBatch: (batchId: number) => invoke<ImportBatchCounts>('undo_import_batch', { batchId }),

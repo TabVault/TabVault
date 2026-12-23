@@ -1289,6 +1289,38 @@ fn restore_pinned_site(
     enqueue_restore(&db, "open_window", payload)
 }
 
+/// Restores several pinned sites in one request, keeping their pin state and
+/// original groups, using the same restore mode as a single-site restore.
+#[tauri::command]
+fn restore_pinned_sites(
+    state: tauri::State<'_, AppState>,
+    ids: Vec<i64>,
+    mode: RestoreMode,
+) -> Result<i64, String> {
+    if ids.is_empty() {
+        return Err("no pinned sites selected".to_string());
+    }
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let sites = query::list_pinned_sites(db.conn(), None).map_err(|e| e.to_string())?;
+    let chosen: Vec<&query::PinnedSiteRow> = sites.iter().filter(|s| ids.contains(&s.id)).collect();
+    if chosen.is_empty() {
+        return Err("none of the selected pinned sites could be found".to_string());
+    }
+    let payload = serde_json::json!({
+        "tabs": chosen.iter().enumerate().map(|(i, s)| serde_json::json!({
+            "url": s.url,
+            "pinned": true,
+            "active": i == 0,
+            "groupName": s.group_name,
+            "groupColor": s.group_color,
+        })).collect::<Vec<_>>(),
+        "newWindow": mode.new_window,
+        "skipOpen": mode.skip_open,
+    });
+    enqueue_restore(&db, "repin_all", payload)
+}
+
 #[tauri::command]
 fn global_search(
     state: tauri::State<'_, AppState>,
@@ -2494,6 +2526,15 @@ fn verify_backup(path: String) -> Result<BackupVerification, String> {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BackupSampleTab {
+    pub title: String,
+    pub url: String,
+    pub window_id: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupPreview {
     pub path: String,
     pub name: String,
@@ -2504,6 +2545,7 @@ pub struct BackupPreview {
     pub closed_tabs: i64,
     pub closed_windows: i64,
     pub schema_version: i64,
+    pub sample_tabs: Vec<BackupSampleTab>,
     pub error: String,
 }
 
@@ -2539,6 +2581,7 @@ fn preview_backup(path: String) -> Result<BackupPreview, String> {
             closed_tabs: 0,
             closed_windows: 0,
             schema_version: 0,
+            sample_tabs: Vec::new(),
             error: "the backup could not be opened (corrupt, or encrypted with a key that is no longer available)".to_string(),
         });
     }
@@ -2563,6 +2606,28 @@ fn preview_backup(path: String) -> Result<BackupPreview, String> {
     let schema_version: i64 = conn
         .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
         .unwrap_or(0);
+    let mut sample_tabs: Vec<BackupSampleTab> = Vec::new();
+    if let Ok(snapshot_id) = conn.query_row(
+        "SELECT id FROM snapshots ORDER BY taken_ms DESC, id DESC LIMIT 1",
+        [],
+        |r| r.get::<_, i64>(0),
+    ) {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT title, url, window_id, pinned FROM tabs
+             WHERE snapshot_id = ?1 ORDER BY window_id ASC, tab_index ASC LIMIT 5",
+        ) {
+            if let Ok(rows) = stmt.query_map([snapshot_id], |r| {
+                Ok(BackupSampleTab {
+                    title: r.get(0)?,
+                    url: r.get(1)?,
+                    window_id: r.get(2)?,
+                    pinned: r.get::<_, i64>(3)? != 0,
+                })
+            }) {
+                sample_tabs = rows.filter_map(|r| r.ok()).collect();
+            }
+        }
+    }
     Ok(BackupPreview {
         path: requested.display().to_string(),
         name,
@@ -2573,6 +2638,7 @@ fn preview_backup(path: String) -> Result<BackupPreview, String> {
         closed_tabs: count("closed_tab_events"),
         closed_windows: count("closed_window_events"),
         schema_version,
+        sample_tabs,
         error: String::new(),
     })
 }
@@ -4045,6 +4111,67 @@ fn export_snapshots_csv(state: tauri::State<'_, AppState>) -> Result<String, Str
     Ok(path.display().to_string())
 }
 
+#[tauri::command]
+fn export_snapshot_csv(
+    state: tauri::State<'_, AppState>,
+    snapshot_id: i64,
+) -> Result<String, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let snap = query::snapshot_detail(db.conn(), snapshot_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "snapshot not found".to_string())?;
+    let (taken_ms, reason, recovery_point) = db
+        .conn()
+        .query_row(
+            "SELECT taken_ms, reason, recovery_point FROM snapshots WHERE id = ?1",
+            [snapshot_id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                ))
+            },
+        )
+        .map_err(|_| "snapshot not found".to_string())?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = exports_dir()?.join(format!("tabvault-snapshot-{snapshot_id}-{stamp}.csv"));
+    let mut out = String::from(
+        "snapshotId,takenMs,browser,profile,reason,recoveryPoint,windowId,windowFocused,windowIncognito,tabIndex,url,title,pinned,groupName,groupColor,activeMs,visitCount,incognito,source,confidence\n",
+    );
+    for window in &snap.windows {
+        for tab in &window.tabs {
+            let fields = [
+                snapshot_id.to_string(),
+                taken_ms.to_string(),
+                csv_field(&snap.browser),
+                csv_field(&snap.profile),
+                csv_field(&reason),
+                recovery_point.to_string(),
+                csv_field(&window.window_id),
+                window.focused.to_string(),
+                window.incognito.to_string(),
+                tab.tab_index.to_string(),
+                csv_field(&tab.url),
+                csv_field(&tab.title),
+                tab.pinned.to_string(),
+                csv_field(tab.group_name.as_deref().unwrap_or("")),
+                csv_field(tab.group_color.as_deref().unwrap_or("")),
+                tab.active_ms.to_string(),
+                tab.visit_count.to_string(),
+                tab.incognito.to_string(),
+                csv_field(tab.source.as_str()),
+                csv_field(tab.confidence.as_str()),
+            ];
+            out.push_str(&fields.join(","));
+            out.push('\n');
+        }
+    }
+    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 mod commands_import;
 
 use commands_import::{detect_profiles, import_history_file, import_session_file};
@@ -4311,6 +4438,7 @@ pub fn run() {
             export_comparison,
             restore_last_closed_window,
             restore_pinned_site,
+            restore_pinned_sites,
             recent_restore_requests,
             timeline,
             snapshot_detail,
@@ -4358,6 +4486,7 @@ pub fn run() {
             vacuum_database,
             export_csv,
             export_snapshots_csv,
+            export_snapshot_csv,
             open_data_folder,
             open_folder,
             pick_folder,

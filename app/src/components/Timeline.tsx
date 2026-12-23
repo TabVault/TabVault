@@ -85,6 +85,7 @@ export default function Timeline({ notify }: { notify: (msg: string) => void }) 
   const [loading, setLoading] = useState(true);
   const [restoring, setRestoring] = useState(false);
   const [restoringWindow, setRestoringWindow] = useState<string | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [skipOpen, setSkipOpen] = useState(initialView.skipOpen);
   const [browser, setBrowser] = useState<string | undefined>(initialView.browser || undefined);
   const [range, setRange] = useState<Range>(initialView.range);
@@ -295,6 +296,15 @@ export default function Timeline({ notify }: { notify: (msg: string) => void }) 
 
   const restoreMode = (): RestoreMode => ({ newWindow: true, skipOpen });
 
+  const exportSnapshotCsv = () => {
+    if (!selected || exportingCsv) return;
+    setExportingCsv(true);
+    void api.exportSnapshotCsv(selected.id)
+      .then((path) => notify(`Snapshot tabs CSV written to ${path}`))
+      .catch((e) => notify(`Snapshot export failed: ${String(e)}`))
+      .finally(() => setExportingCsv(false));
+  };
+
   const hasCustomView =
     range !== 'all' || browser !== undefined || recoveryOnly || fromDate !== '' || toDate !== '' || !skipOpen;
 
@@ -382,6 +392,14 @@ export default function Timeline({ notify }: { notify: (msg: string) => void }) 
             <input type="checkbox" checked={skipOpen} onChange={(e) => setSkipOpen(e.target.checked)} style={{ marginRight: 6 }} />
             skip already-open
           </label>
+          <button
+            className="btn"
+            disabled={!selected || exportingCsv}
+            title="Write snapshot metadata and its captured tabs to exports/ as CSV"
+            onClick={exportSnapshotCsv}
+          >
+            {exportingCsv ? 'Exporting…' : 'Export CSV'}
+          </button>
           <button className="btn primary" disabled={!selected || restoring} onClick={() => void restoreAll()}>
             {restoring ? 'Restoring…' : 'Restore this snapshot'}
           </button>

@@ -43,11 +43,19 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
   const [browser, setBrowser] = useState<string | undefined>(initialView.browser || undefined);
   const [currentOnly, setCurrentOnly] = useState(initialView.currentOnly);
   const [sort, setSort] = useState<SortOrder>(initialView.sort);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkWorking, setBulkWorking] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setSites(await api.pinnedVault());
+      const list = await api.pinnedVault();
+      setSites(list);
+      setSelected((prev) => {
+        const next = new Set<number>();
+        for (const site of list) if (prev.has(site.id)) next.add(site.id);
+        return next;
+      });
     } catch (e) {
       notify(`Could not load pinned vault: ${String(e)}`);
       setSites([]);
@@ -129,6 +137,36 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
 
   const restoreOne = (site: PinnedSiteRow) => {
     void notifyRestoreResult(notify, api.restorePinnedSite(site.id, mode), 1);
+  };
+
+  const toggleSelected = (id: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectVisible = () => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const site of visible) next.add(site.id);
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelected(new Set());
+
+  const restoreSelected = () => {
+    if (bulkWorking || selected.size === 0) return;
+    const ids = [...selected];
+    if (ids.length > 20 && !window.confirm(`Restore ${ids.length} pinned sites in your browser?`)) {
+      return;
+    }
+    setBulkWorking(true);
+    void notifyRestoreResult(notify, api.restorePinnedSites(ids, mode), ids.length)
+      .finally(() => setBulkWorking(false));
   };
 
   const copyUrl = (site: PinnedSiteRow) => {
@@ -238,6 +276,29 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
         >
           Copy URLs
         </button>
+        <button
+          className="btn small"
+          disabled={visible.length === 0}
+          title="Select every pinned site currently shown"
+          onClick={selectVisible}
+        >
+          Select all visible
+        </button>
+        {selected.size > 0 && (
+          <>
+            <button
+              className="btn small primary"
+              disabled={bulkWorking}
+              title={`Restore ${selected.size} selected pinned site(s) with the current options`}
+              onClick={restoreSelected}
+            >
+              {bulkWorking ? 'Restoring…' : `Restore selected (${selected.size})`}
+            </button>
+            <button className="btn small" disabled={bulkWorking} onClick={clearSelection}>
+              Clear selection
+            </button>
+          </>
+        )}
         <button className="btn small" onClick={() => void load()}>Refresh</button>
         <span className="muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
           Showing {visible.length.toLocaleString()} of {sites.length.toLocaleString()}
@@ -267,6 +328,12 @@ export default function PinnedVault({ notify }: { notify: (msg: string) => void 
         >
           {visible.map((site) => (
             <div key={site.id} className="card" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={selected.has(site.id)}
+                onChange={() => toggleSelected(site.id)}
+                aria-label={`Select ${site.title || site.domain} for bulk restore`}
+              />
               <Favicon url={site.url} title={site.title} />
               <div className="row-text" style={{ flex: 1 }}>
                 <div className="row-title" title={site.url}>{site.title || site.url}</div>

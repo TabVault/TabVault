@@ -11,6 +11,8 @@ import {
   type PortableBundleInfo,
   type PortableScheduleStatus,
   type Settings as SettingsData,
+  type SettingsExportInfo,
+  type SettingsImportPreview,
   type VaultDiagnostics,
 } from '../api';
 import { copyToClipboard, fmtAge, fmtDateTime } from './Shared';
@@ -73,7 +75,16 @@ export default function Settings({
   const [csvExporting, setCsvExporting] = useState<CsvExport | null>(null);
   const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(true);
-  const [auditExporting, setAuditExporting] = useState(false);
+  const [auditExporting, setAuditExporting] = useState<'json' | 'csv' | null>(null);
+  const [auditQuery, setAuditQuery] = useState('');
+  const [auditActionFilter, setAuditActionFilter] = useState('all');
+  const [auditResultFilter, setAuditResultFilter] = useState<'all' | 'ok' | 'failed'>('all');
+  const [auditEncryptedOnly, setAuditEncryptedOnly] = useState(false);
+  const [settingsExports, setSettingsExports] = useState<SettingsExportInfo[]>([]);
+  const [settingsExportsLoading, setSettingsExportsLoading] = useState(true);
+  const [settingsExporting, setSettingsExporting] = useState(false);
+  const [settingsImportPreview, setSettingsImportPreview] = useState<SettingsImportPreview | null>(null);
+  const [settingsApplying, setSettingsApplying] = useState(false);
 
   const loadBackups = useCallback(async () => {
     setBackupsLoading(true);
@@ -126,6 +137,17 @@ export default function Settings({
     }
   }, []);
 
+  const loadSettingsExports = useCallback(async () => {
+    setSettingsExportsLoading(true);
+    try {
+      setSettingsExports(await api.listSettingsExports());
+    } catch {
+      setSettingsExports([]);
+    } finally {
+      setSettingsExportsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void api.settingsGet()
@@ -151,10 +173,11 @@ export default function Settings({
     void loadRestoreInfo();
     void loadSchedule();
     void loadAudit();
+    void loadSettingsExports();
     return () => {
       cancelled = true;
     };
-  }, [notify, loadBackups, loadPortable, loadRestoreInfo, loadSchedule, loadAudit]);
+  }, [notify, loadBackups, loadPortable, loadRestoreInfo, loadSchedule, loadAudit, loadSettingsExports]);
 
   const shownBackups = useMemo(() => {
     const q = backupQuery.trim().toLowerCase();
@@ -179,6 +202,28 @@ export default function Settings({
       }
     });
   }, [backups, backupQuery, backupFilter, backupSort]);
+
+  const auditActions = useMemo(
+    () => [...new Set(auditLog.map((entry) => entry.action))].sort(),
+    [auditLog],
+  );
+
+  const shownAudit = useMemo(() => {
+    const q = auditQuery.trim().toLowerCase();
+    return auditLog.filter((entry) => {
+      if (auditActionFilter !== 'all' && entry.action !== auditActionFilter) return false;
+      if (auditResultFilter === 'ok' && !entry.ok) return false;
+      if (auditResultFilter === 'failed' && entry.ok) return false;
+      if (auditEncryptedOnly && !entry.encrypted) return false;
+      if (!q) return true;
+      return (
+        auditActionLabel(entry.action).toLowerCase().includes(q) ||
+        entry.source.toLowerCase().includes(q) ||
+        entry.safetyBackup.toLowerCase().includes(q) ||
+        entry.message.toLowerCase().includes(q)
+      );
+    });
+  }, [auditLog, auditQuery, auditActionFilter, auditResultFilter, auditEncryptedOnly]);
 
   const refreshPreview = () => {
     void api.retentionPreview().then(setPreview).catch(() => setPreview(null));
@@ -374,13 +419,69 @@ export default function Settings({
       .catch((e) => notify(`Could not clear the audit log: ${String(e)}`));
   };
 
-  const exportAudit = () => {
-    if (auditExporting) return;
-    setAuditExporting(true);
-    void api.exportAuditLog()
+  const resetAuditFilters = () => {
+    setAuditQuery('');
+    setAuditActionFilter('all');
+    setAuditResultFilter('all');
+    setAuditEncryptedOnly(false);
+  };
+
+  const exportAudit = (format: 'json' | 'csv') => {
+    if (auditExporting !== null) return;
+    setAuditExporting(format);
+    void (format === 'json' ? api.exportAuditLog() : api.exportAuditCsv())
       .then((path) => notify(`Audit log exported to ${path}`))
       .catch((e) => notify(`Could not export the audit log: ${String(e)}`))
-      .finally(() => setAuditExporting(false));
+      .finally(() => setAuditExporting(null));
+  };
+
+  const createSettingsExport = () => {
+    if (settingsExporting) return;
+    setSettingsExporting(true);
+    void api.exportSettings()
+      .then(async (path) => {
+        notify(`Settings exported to ${path}`);
+        await loadSettingsExports();
+      })
+      .catch((e) => notify(`Could not export settings: ${String(e)}`))
+      .finally(() => setSettingsExporting(false));
+  };
+
+  const previewSettingsFile = (item: SettingsExportInfo) => {
+    void api.previewSettingsImport(item.path)
+      .then((preview) => setSettingsImportPreview(preview))
+      .catch((e) => notify(`Could not preview settings file: ${String(e)}`));
+  };
+
+  const applySettingsFile = (preview: SettingsImportPreview) => {
+    if (settingsApplying) return;
+    const ok = window.confirm(
+      `Apply ${preview.changed.length} settings change${preview.changed.length === 1 ? '' : 's'} from ${preview.name}?\n\n` +
+        `Values are sanitized before saving. The vault database and backups are not changed.`,
+    );
+    if (!ok) return;
+    setSettingsApplying(true);
+    void (async () => {
+      try {
+        const count = await api.applySettingsImport(preview.path);
+        notify(`Applied ${count} settings change${count === 1 ? '' : 's'}.`);
+        const current = await api.settingsGet().catch(() => null);
+        if (current) {
+          setSettings(current);
+          setExclusionsText(current.exclusions.join('\n'));
+          setEncryption(current.encryptionEnabled ? 'on' : 'off');
+          setPortableFolder(current.portableFolder);
+          onChanged?.(current);
+        }
+        setSettingsImportPreview(null);
+        await loadSettingsExports();
+        refreshPreview();
+      } catch (e) {
+        notify(`Could not apply settings: ${String(e)}`);
+      } finally {
+        setSettingsApplying(false);
+      }
+    })();
   };
 
   const update = (patch: Partial<SettingsData>) => {
@@ -1597,8 +1698,11 @@ export default function Settings({
               <button className="btn small" disabled={auditLoading} onClick={() => void loadAudit()}>
                 {auditLoading ? 'Loading…' : 'Refresh'}
               </button>
-              <button className="btn small" disabled={auditExporting} onClick={exportAudit}>
-                {auditExporting ? 'Exporting…' : 'Export JSON'}
+              <button className="btn small" disabled={auditExporting !== null} onClick={() => exportAudit('json')}>
+                {auditExporting === 'json' ? 'Exporting…' : 'Export JSON'}
+              </button>
+              <button className="btn small" disabled={auditExporting !== null} onClick={() => exportAudit('csv')}>
+                {auditExporting === 'csv' ? 'Exporting…' : 'Export CSV'}
               </button>
               <button className="btn small" disabled={auditLog.length === 0} onClick={clearAudit}>
                 Clear log
@@ -1609,13 +1713,63 @@ export default function Settings({
             Local history of backup restores, portable imports and undos (newest first, up to 100 entries).
             Stored in the vault settings; nothing leaves this machine.
           </div>
+          {auditLog.length > 0 && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+              <input
+                type="search"
+                placeholder="Filter log by source or message…"
+                value={auditQuery}
+                onChange={(e) => setAuditQuery(e.target.value)}
+                aria-label="Filter audit log"
+                spellCheck={false}
+                style={{ minWidth: 180 }}
+              />
+              <select
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+                aria-label="Audit action filter"
+              >
+                <option value="all">All actions</option>
+                {auditActions.map((action) => (
+                  <option key={action} value={action}>{auditActionLabel(action)}</option>
+                ))}
+              </select>
+              <select
+                value={auditResultFilter}
+                onChange={(e) => setAuditResultFilter(e.target.value as 'all' | 'ok' | 'failed')}
+                aria-label="Audit result filter"
+              >
+                <option value="all">All results</option>
+                <option value="ok">Succeeded only</option>
+                <option value="failed">Failed only</option>
+              </select>
+              <button
+                className={`chip ${auditEncryptedOnly ? 'active' : ''}`}
+                aria-pressed={auditEncryptedOnly}
+                onClick={() => setAuditEncryptedOnly((v) => !v)}
+              >
+                Encrypted only
+              </button>
+              {(auditQuery.trim() || auditActionFilter !== 'all' || auditResultFilter !== 'all' || auditEncryptedOnly) && (
+                <button className="btn small" onClick={resetAuditFilters}>Reset filters</button>
+              )}
+              <span className="muted" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
+                {shownAudit.length} of {auditLog.length}
+              </span>
+            </div>
+          )}
           {auditLog.length === 0 ? (
             <div className="muted" style={{ fontSize: 12 }}>
               {auditLoading ? 'Loading…' : 'No restore or import activity recorded yet.'}
             </div>
+          ) : shownAudit.length === 0 ? (
+            <div className="empty" style={{ padding: 20 }}>
+              <p>No log entries match these filters.</p>
+              <button className="btn small" onClick={resetAuditFilters}>Reset filters</button>
+            </div>
           ) : (
             <div style={{ maxHeight: 320, overflowY: 'auto' }}>
-              {auditLog.map((entry, index) => (
+              {shownAudit.map((entry, index) => (
                 <div key={`${entry.atMs}-${index}`} className="row" style={{ padding: '8px 4px', minHeight: 0 }}>
                   <div className="row-text" style={{ flex: 1, minWidth: 0 }}>
                     <div className="row-title" style={{ fontSize: 12.5 }}>
@@ -1644,6 +1798,98 @@ export default function Settings({
                 </div>
               ))}
             </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>Settings export &amp; import</h2>
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className="btn small"
+                disabled={settingsExportsLoading}
+                onClick={() => void loadSettingsExports()}
+              >
+                {settingsExportsLoading ? 'Scanning…' : 'Refresh'}
+              </button>
+              <button
+                className="btn small primary"
+                disabled={settingsExporting}
+                onClick={createSettingsExport}
+              >
+                {settingsExporting ? 'Exporting…' : 'Export settings'}
+              </button>
+            </div>
+          </div>
+          <div className="help" style={{ marginBottom: 10 }}>
+            Exports the settings document to a timestamped JSON file in <code>exports/</code>. Importing shows
+            exactly which keys change and sanitizes values before saving; the vault database and backups are untouched.
+          </div>
+          {settingsImportPreview && (
+            <div
+              className="form-row"
+              style={{ alignItems: 'flex-start', background: 'var(--panel-2)', borderRadius: 8, padding: '10px 12px', marginBottom: 10 }}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="label">Preview: {settingsImportPreview.name}</div>
+                {settingsImportPreview.changed.length === 0 ? (
+                  <div className="help">No differences — the current settings already match this file.</div>
+                ) : (
+                  <div className="help">
+                    {settingsImportPreview.changed.length} key{settingsImportPreview.changed.length === 1 ? '' : 's'} would change:
+                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {settingsImportPreview.changed.map((change) => (
+                        <div key={change.key} style={{ fontSize: 11.5 }}>
+                          <code>{change.key}</code>: {change.before} → {change.after}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="btn small primary"
+                  disabled={settingsApplying || settingsImportPreview.changed.length === 0}
+                  onClick={() => applySettingsFile(settingsImportPreview)}
+                >
+                  {settingsApplying ? 'Applying…' : 'Apply changes'}
+                </button>
+                <button
+                  className="btn small"
+                  disabled={settingsApplying}
+                  onClick={() => setSettingsImportPreview(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          {settingsExports.length === 0 && !settingsExportsLoading ? (
+            <div className="muted" style={{ fontSize: 12 }}>
+              No settings exports yet. Press “Export settings” to create one.
+            </div>
+          ) : (
+            settingsExports.map((item) => (
+              <div key={item.path} className="row" style={{ padding: '8px 4px', minHeight: 0 }}>
+                <div className="row-text" style={{ flex: 1, minWidth: 0 }}>
+                  <div className="row-title" style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }} title={item.path}>
+                    {item.name}
+                  </div>
+                  <div className="row-meta">
+                    <span>{fmtDateTime(item.modifiedMs)}</span>
+                    <span>{fmtBytes(item.sizeBytes)}</span>
+                  </div>
+                </div>
+                <button
+                  className="btn small"
+                  title="Preview which settings keys would change"
+                  onClick={() => previewSettingsFile(item)}
+                >
+                  Preview
+                </button>
+              </div>
+            ))
           )}
         </section>
       </div>

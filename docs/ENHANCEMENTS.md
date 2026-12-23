@@ -10,8 +10,8 @@ organized by area and numbered 1–500 so items can be referenced individually.
   `cd app && npm run typecheck && npm run build` to verify).
 - ◻ — planned / backlog; concrete enough to implement without further design.
 
-**Current count:** 109 of the 500 register items are marked implemented (in
-addition to the 20 new features listed below); the remaining 391 are concrete
+**Current count:** 110 of the 500 register items are marked implemented (in
+addition to the 20 new features listed below); the remaining 390 are concrete
 backlog items, not yet coded.
 
 The companion list of 20 new features delivered with this pass:
@@ -327,7 +327,7 @@ The companion list of 20 new features delivered with this pass:
 254. ✅ Tolerate older settings JSON without the new portable fields.
 255. ◻ Add a settings search/filter box.
 256. ◻ Add a **Reset to defaults** button with confirmation.
-257. ◻ Add settings JSON import/export.
+257. ✅ Add settings JSON import/export.
 258. ◻ Allow typing a custom capture interval value.
 259. ◻ Explain retention tiers with example counts in plain language.
 260. ◻ Add section navigation links at the top of Settings.

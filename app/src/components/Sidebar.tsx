@@ -25,6 +25,7 @@ export default function Sidebar({
   current,
   onSelect,
   onSearch,
+  onCommands,
   onShortcuts,
   paused,
   stats,
@@ -32,6 +33,7 @@ export default function Sidebar({
   current: Screen;
   onSelect: (screen: Screen) => void;
   onSearch: () => void;
+  onCommands: () => void;
   onShortcuts: () => void;
   paused: boolean;
   stats: { closedTabs: number; snapshots: number } | null;
@@ -83,6 +85,11 @@ export default function Sidebar({
           <span aria-hidden>⌕</span>
           <span>Search everything</span>
           <span className="count">Ctrl K</span>
+        </button>
+        <button type="button" className="nav-item" onClick={onCommands} title="Command palette (Ctrl+Shift+P)">
+          <span aria-hidden>⌘</span>
+          <span>Command palette</span>
+          <span className="count">Ctrl ⇧ P</span>
         </button>
         <button type="button" className="nav-item" onClick={onShortcuts} title="Keyboard shortcut reference (?)">
           <span aria-hidden>?</span>

@@ -285,6 +285,7 @@ fn handle_message(
     stdout: &mut std::io::Stdout,
     identity: &mut HostIdentity,
 ) -> Result<Option<HostMessage>> {
+    let _ = db.set_setting("last_extension_seen_ms", &tv_core::time::now_ms());
     match msg {
         ExtensionMessage::Hello {
             browser,

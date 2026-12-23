@@ -446,6 +446,27 @@ export interface OverviewStats {
   totalSnapshots: number;
   totalClosedTabs: number;
   auditEntries: AuditEntry[];
+  lastExtensionSeenMs: number;
+  encrypted: boolean;
+}
+
+export interface SettingsExportInfo {
+  path: string;
+  name: string;
+  modifiedMs: number | null;
+  sizeBytes: number;
+}
+
+export interface SettingsChange {
+  key: string;
+  before: string;
+  after: string;
+}
+
+export interface SettingsImportPreview {
+  path: string;
+  name: string;
+  changed: SettingsChange[];
 }
 
 export interface VacuumOutcome {
@@ -513,6 +534,12 @@ export const api = {
   auditLog: () => invoke<AuditEntry[]>('audit_log'),
   clearAuditLog: () => invoke<void>('clear_audit_log'),
   exportAuditLog: () => invoke<string>('export_audit_log'),
+  exportAuditCsv: () => invoke<string>('export_audit_csv'),
+  exportSettings: () => invoke<string>('export_settings'),
+  listSettingsExports: () => invoke<SettingsExportInfo[]>('list_settings_exports'),
+  previewSettingsImport: (path: string) =>
+    invoke<SettingsImportPreview>('preview_settings_import', { path }),
+  applySettingsImport: (path: string) => invoke<number>('apply_settings_import', { path }),
   listPortableBundles: () => invoke<PortableBundleInfo[]>('list_portable_bundles'),
   exportPortableBundle: (passphrase: string) =>
     invoke<PortableBundleOutcome>('export_portable_bundle', { passphrase }),

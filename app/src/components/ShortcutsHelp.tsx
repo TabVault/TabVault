@@ -8,6 +8,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
     title: 'Anywhere',
     items: [
       ['Ctrl + K', 'Search everything you have ever visited'],
+      ['Ctrl + Shift + P', 'Open the command palette for screens and quick actions'],
       ['Ctrl + Alt + R', 'Restore the last closed window'],
       ['?', 'Show this shortcut reference'],
       ['Alt + 1…6', 'Go to Recently Closed, Timeline, Pinned Vault, Most Used, Recover, Settings'],

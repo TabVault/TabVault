@@ -162,6 +162,8 @@ pub struct OverviewStats {
     pub total_snapshots: i64,
     pub total_closed_tabs: i64,
     pub audit_entries: Vec<AuditEntry>,
+    pub last_extension_seen_ms: i64,
+    pub encrypted: bool,
 }
 
 /// Compact local overview for the dashboard screen.
@@ -215,6 +217,8 @@ fn overview(state: tauri::State<'_, AppState>) -> Result<OverviewStats, String> 
         total_snapshots,
         total_closed_tabs,
         audit_entries,
+        last_extension_seen_ms: db.get_setting::<i64>("last_extension_seen_ms"),
+        encrypted: db.is_encrypted(),
     })
 }
 
@@ -2633,6 +2637,236 @@ fn export_audit_log(state: tauri::State<'_, AppState>) -> Result<String, String>
     Ok(path.display().to_string())
 }
 
+#[tauri::command]
+fn export_audit_csv(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let entries: Vec<AuditEntry> = db.get_setting(AUDIT_LOG_KEY);
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = exports_dir()?.join(format!("tabvault-audit-{stamp}.csv"));
+    let mut out = String::from("atMs,action,source,safetyBackup,encrypted,ok,message\n");
+    for entry in entries {
+        let fields = [
+            entry.at_ms.to_string(),
+            csv_field(&entry.action),
+            csv_field(&entry.source),
+            csv_field(&entry.safety_backup),
+            entry.encrypted.to_string(),
+            entry.ok.to_string(),
+            csv_field(&entry.message),
+        ];
+        out.push_str(&fields.join(","));
+        out.push('\n');
+    }
+    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Settings export / import (JSON documents in exports/)
+// ---------------------------------------------------------------------------
+
+const SETTINGS_FORMAT: &str = "tabvault-settings";
+const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsExportInfo {
+    pub path: String,
+    pub name: String,
+    pub modified_ms: Option<i64>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChange {
+    pub key: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsImportPreview {
+    pub path: String,
+    pub name: String,
+    pub changed: Vec<SettingsChange>,
+}
+
+fn settings_value_label(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "(none)".to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => {
+            let joined = items
+                .iter()
+                .map(settings_value_label)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if joined.chars().count() > 120 {
+                format!("{}…", joined.chars().take(120).collect::<String>())
+            } else {
+                joined
+            }
+        }
+        serde_json::Value::Object(_) => value.to_string(),
+    }
+}
+
+fn resolve_settings_export(path: &str) -> Result<(PathBuf, String), String> {
+    let dir = exports_dir()?;
+    let requested = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|e| format!("settings file not found: {e}"))?;
+    let dir_canonical = dir
+        .canonicalize()
+        .map_err(|e| format!("could not resolve exports folder: {e}"))?;
+    if !requested.is_file() || !requested.starts_with(&dir_canonical) {
+        return Err("that file is not inside TabVault's exports folder".to_string());
+    }
+    let name = requested
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if !name.starts_with("tabvault-settings-") || !name.ends_with(".json") {
+        return Err("that file is not a TabVault settings export".to_string());
+    }
+    Ok((requested, name))
+}
+
+fn read_settings_export(path: &Path) -> Result<Settings, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("could not read the settings file: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("not valid JSON: {e}"))?;
+    let settings_value = if let Some(inner) = value.get("settings") {
+        if let Some(fmt) = value.get("format").and_then(|v| v.as_str()) {
+            if fmt != SETTINGS_FORMAT {
+                return Err(format!("unsupported settings format '{fmt}'"));
+            }
+        }
+        if let Some(ver) = value.get("version").and_then(|v| v.as_u64()) {
+            if ver != SETTINGS_VERSION as u64 {
+                return Err(format!("unsupported settings version {ver}"));
+            }
+        }
+        inner.clone()
+    } else {
+        value
+    };
+    let mut settings: Settings = serde_json::from_value(settings_value)
+        .map_err(|e| format!("invalid settings document: {e}"))?;
+    settings.sanitize();
+    Ok(settings)
+}
+
+fn settings_changes(current: &Settings, imported: &Settings) -> Result<Vec<SettingsChange>, String> {
+    let current_val = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    let imported_val = serde_json::to_value(imported).map_err(|e| e.to_string())?;
+    let current_map = current_val.as_object().cloned().unwrap_or_default();
+    let mut changes = Vec::new();
+    if let Some(map) = imported_val.as_object() {
+        for (key, after) in map {
+            let before = current_map.get(key);
+            if before != Some(after) {
+                changes.push(SettingsChange {
+                    key: key.clone(),
+                    before: before
+                        .map(settings_value_label)
+                        .unwrap_or_else(|| "(missing)".to_string()),
+                    after: settings_value_label(after),
+                });
+            }
+        }
+    }
+    changes.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(changes)
+}
+
+#[tauri::command]
+fn export_settings(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let settings = db.settings();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = exports_dir()?.join(format!("tabvault-settings-{stamp}.json"));
+    let payload = serde_json::json!({
+        "format": SETTINGS_FORMAT,
+        "version": SETTINGS_VERSION,
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "settings": settings,
+    });
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn list_settings_exports() -> Result<Vec<SettingsExportInfo>, String> {
+    let dir = exports_dir()?;
+    let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !name.starts_with("tabvault-settings-") || !name.ends_with(".json") {
+            continue;
+        }
+        out.push(SettingsExportInfo {
+            path: path.display().to_string(),
+            name,
+            modified_ms: file_modified_ms(&path),
+            size_bytes: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+        });
+    }
+    out.sort_by(|a, b| b.modified_ms.unwrap_or(0).cmp(&a.modified_ms.unwrap_or(0)));
+    Ok(out)
+}
+
+#[tauri::command]
+fn preview_settings_import(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<SettingsImportPreview, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let current = db.settings();
+    let (requested, name) = resolve_settings_export(&path)?;
+    let imported = read_settings_export(&requested)?;
+    let changed = settings_changes(&current, &imported)?;
+    Ok(SettingsImportPreview {
+        path: requested.display().to_string(),
+        name,
+        changed,
+    })
+}
+
+#[tauri::command]
+fn apply_settings_import(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<usize, String> {
+    let guard = db(&state)?;
+    let db = vault(&guard)?;
+    let current = db.settings();
+    let (requested, _name) = resolve_settings_export(&path)?;
+    let imported = read_settings_export(&requested)?;
+    let changed = settings_changes(&current, &imported)?;
+    db.set_settings(&imported).map_err(|e| e.to_string())?;
+    set_autostart_impl(imported.start_with_windows);
+    sync_tray_pause_menu(&app, imported.recording_paused);
+    Ok(changed.len())
+}
+
 // ---------------------------------------------------------------------------
 // Portable backup bundles (database + key together, passphrase-wrapped key)
 // ---------------------------------------------------------------------------
@@ -4104,6 +4338,11 @@ pub fn run() {
             audit_log,
             clear_audit_log,
             export_audit_log,
+            export_audit_csv,
+            export_settings,
+            list_settings_exports,
+            preview_settings_import,
+            apply_settings_import,
             list_portable_bundles,
             export_portable_bundle,
             import_portable_bundle,

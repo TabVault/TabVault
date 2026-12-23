@@ -15,6 +15,7 @@ import Settings from './components/Settings';
 import Recover from './components/Recover';
 import GlobalSearch from './components/GlobalSearch';
 import Overview from './components/Overview';
+import CommandPalette from './components/CommandPalette';
 import ShortcutsHelp from './components/ShortcutsHelp';
 import { api, type Settings as SettingsData } from './api';
 import { notifyRestoreResult } from './components/restoreFeedback';
@@ -39,6 +40,7 @@ function initialScreen(): Screen {
 export default function App() {
   const [screen, setScreen] = useState<Screen>(initialScreen);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [theme, setTheme] = useState<SettingsData['theme']>('system');
@@ -157,6 +159,11 @@ export default function App() {
         setShortcutsOpen(false);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
@@ -195,6 +202,7 @@ export default function App() {
         current={screen}
         onSelect={setScreen}
         onSearch={() => setSearchOpen(true)}
+        onCommands={() => setPaletteOpen(true)}
         onShortcuts={() => setShortcutsOpen(true)}
         paused={paused}
         stats={stats}
@@ -210,6 +218,14 @@ export default function App() {
       </main>
 
       <GlobalSearch open={searchOpen} onClose={() => setSearchOpen(false)} notify={notify} />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={setScreen}
+        onPausedChange={setPaused}
+        notify={notify}
+      />
 
       <ShortcutsHelp open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 

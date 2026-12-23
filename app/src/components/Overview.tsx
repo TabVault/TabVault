@@ -8,8 +8,10 @@ import {
   type BackupInfo,
   type OverviewStats,
 } from '../api';
-import { fmtAge, fmtDateTime } from './Shared';
+import { fmtAge, fmtDateTime, loadStored, storeValue } from './Shared';
 import type { Screen } from './Sidebar';
+
+const CHECKLIST_KEY = 'tabvault.overview.checklistDismissed';
 
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -49,6 +51,9 @@ export default function Overview({
   const [requests, setRequests] = useState<[number, string, string, string, number | null][]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<'snapshot' | 'backup' | null>(null);
+  const [checklistDismissed, setChecklistDismissed] = useState<boolean>(() =>
+    loadStored<boolean>(CHECKLIST_KEY, false) === true,
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -106,6 +111,30 @@ export default function Overview({
   const recentRequests = requests.slice(0, 5);
   const pendingRestores = overview?.pendingRestores ?? 0;
 
+  const extensionConnected =
+    Boolean(overview && overview.lastExtensionSeenMs > 0) &&
+    Date.now() - (overview?.lastExtensionSeenMs ?? 0) < 5 * 60_000;
+  const hasSnapshot = (overview?.totalSnapshots ?? 0) > 0;
+  const hasBackup = backups.length > 0;
+  const encryptionOn = Boolean(overview?.encrypted);
+  const setupComplete = extensionConnected && hasSnapshot && hasBackup && encryptionOn;
+  const checklistSteps = [
+    { key: 'extension', label: 'Browser extension connected', done: extensionConnected },
+    { key: 'snapshot', label: 'First snapshot recorded', done: hasSnapshot },
+    { key: 'backup', label: 'First local backup written', done: hasBackup },
+    { key: 'encryption', label: 'Database encryption enabled', done: encryptionOn },
+  ];
+
+  const dismissChecklist = () => {
+    setChecklistDismissed(true);
+    storeValue(CHECKLIST_KEY, true);
+  };
+
+  const showChecklist = () => {
+    setChecklistDismissed(false);
+    storeValue(CHECKLIST_KEY, false);
+  };
+
   const stats = [
     ['Today — snapshots', overview?.todaySnapshots ?? 0],
     ['Today — closed tabs', overview?.todayClosedTabs ?? 0],
@@ -125,12 +154,80 @@ export default function Overview({
             {loading ? ' Loading…' : ''}
           </div>
         </div>
-        <button className="btn" onClick={() => void load()} disabled={loading}>
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {checklistDismissed && (
+            <button className="btn small" onClick={showChecklist} title="Show the first-run setup checklist again">
+              Setup checklist
+            </button>
+          )}
+          <button className="btn" onClick={() => void load()} disabled={loading}>
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
       </div>
 
       <div className="settings-grid">
+        {!checklistDismissed && (
+          <section className="card">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <h2 style={{ margin: 0 }}>First-run setup checklist</h2>
+              <button className="btn small" style={{ marginLeft: 'auto' }} onClick={dismissChecklist}>
+                Dismiss
+              </button>
+            </div>
+            <div className="help" style={{ marginBottom: 10 }}>
+              {setupComplete
+                ? 'Everything is set up. You can dismiss this checklist and it will stay hidden.'
+                : 'A few optional steps make TabVault more useful. Each button below starts the missing step; this checklist is stored locally.'}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {checklistSteps.map((step) => (
+                <div
+                  key={step.key}
+                  className="row"
+                  style={{ padding: '8px 10px', minHeight: 0, border: '1px solid var(--border)', borderRadius: 8 }}
+                >
+                  <span className="badge" style={{ color: step.done ? 'var(--accent)' : 'var(--muted)' }}>
+                    {step.done ? 'done' : 'todo'}
+                  </span>
+                  <div className="row-text" style={{ flex: 1, minWidth: 0 }}>
+                    <div className="row-title" style={{ fontSize: 12.5 }}>{step.label}</div>
+                    {step.key === 'extension' && (
+                      <div className="row-meta">
+                        {extensionConnected
+                          ? <span>Last check-in {fmtAge(overview?.lastExtensionSeenMs)}</span>
+                          : (
+                            <span>
+                              {overview && overview.lastExtensionSeenMs > 0
+                                ? `Last check-in ${fmtAge(overview.lastExtensionSeenMs)} — open a browser to reconnect.`
+                                : 'Install and register the extension, then open your browser.'}
+                            </span>
+                          )}
+                      </div>
+                    )}
+                  </div>
+                  {!step.done && step.key === 'extension' && (
+                    <button className="btn small" disabled={loading} onClick={() => void load()}>Recheck</button>
+                  )}
+                  {!step.done && step.key === 'snapshot' && (
+                    <button className="btn small primary" disabled={busy !== null} onClick={takeSnapshot}>
+                      {busy === 'snapshot' ? 'Requesting…' : 'Take snapshot'}
+                    </button>
+                  )}
+                  {!step.done && step.key === 'backup' && (
+                    <button className="btn small" disabled={busy !== null} onClick={backupNow}>
+                      {busy === 'backup' ? 'Backing up…' : 'Back up now'}
+                    </button>
+                  )}
+                  {!step.done && step.key === 'encryption' && (
+                    <button className="btn small" onClick={() => onNavigate('settings')}>Open Settings</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         <section className="card">
           <h2>Quick actions</h2>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

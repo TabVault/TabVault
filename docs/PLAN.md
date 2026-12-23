@@ -1,6 +1,6 @@
 # TabVault — Plan
 
-## Status (M0–M14 build complete and verified end-to-end)
+## Status (M0–M15 build complete and verified end-to-end)
 
 - [x] **M1** — SQLite vault (WAL, SQLCipher-ready, 5 migrations), native
       messaging host, snapshot diffing/fingerprinting, retention, SNSS
@@ -85,6 +85,13 @@
       counts, pending restore requests, backup health, recent activity, quick
       actions including on-demand snapshot capture via the extension). Register
       now shows 109 implemented items with the remaining 391 planned.
+- [x] **M15** — Power-user polish: Restore & undo log **search, action,
+      result and encrypted filters** plus **CSV export**; a **command palette**
+      (`Ctrl+Shift+P`) for screens and quick actions; **Settings export &
+      import** with timestamped JSON files, changed-key preview and sanitized
+      apply; and a dismissible **first-run setup checklist** on Overview with
+      extension/snapshot/backup/encryption detection and direct actions.
+      Register now shows 110 implemented items with the remaining 390 planned.
 
 ### Verified end-to-end on this machine
 
